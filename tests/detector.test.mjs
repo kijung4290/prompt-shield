@@ -18,6 +18,9 @@ const hit = {
   '4111-1111-1111-1111': 'card', '4111111111111111': 'card',
   '여권번호 M12345678': 'id', '면허 11-22-333333-44': 'id',
   'sk-ant-api03-abcdefghijklmnop': 'secret', '비밀번호: qwer1234!': 'secret',
+  '2223-0031-2200-3222': 'card', '2223003122003222': 'card', '378282246310005': 'card', '3782 822463 10005': 'card',
+  '여권번호: m12345678': 'id', '여권번호는 M12345678': 'id', '여권 번호 m123a4567': 'id',
+  '비밀번호는 abcd1234 입니다': 'secret', 'password: hunter2': 'secret', '"password": "hunter22"': 'secret', '비번 = asdfqwer': 'secret',
   '사업자등록번호 123-45-67890': 'biz', '신한은행 110-123-456789': 'account', '국민은행 12345678901234': 'account',
   '생일은 1960년 3월 2일': 'birth', '1960년 3월 2일생': 'birth', '60.3.2.생': 'birth',
   '원주시 무실로 12': 'address', '단구동 1234-5': 'address', '102동 504호에 사심': 'address', '경기도 성남시 분당구 판교역로 235': 'address', '서울 마포구 월드컵북로 396': 'address',
@@ -30,6 +33,7 @@ const miss = [
   '신규 이용자 모집 안내문을 써 주세요', '고객님께 보낼 문자', '치매 어르신 프로그램을 추천해 주세요', '모든 학생이 참여할 수 있게', '장애 아동 지원 대상자 선정 기준',
   '어머님과 아버님께 드리는 글', '선생님, 안녕하세요', '하나님의 은혜', '여러분 안녕하세요', '앞으로 3주 동안', '추가로 2, 3번을 고쳐 주세요', '버전 1.2.3.4', '안정성과 유연성이 좋다', '이용자는 지원자와 소비자를 구분한다',
   '우리나라의 사회복지사는 몇 명인가요?', '사용자가 이미지를 올리면', '전화번호 정규식을 알려줘', '3동 건물', '주소를 입력하세요', '이메일 형식은 name@domain 입니다', '1712101234.567',
+  '2600 2700 2800 2900', '3000 4000 5000 6000', '비밀번호는 SHA256으로 암호화해 주세요', '비밀번호는 2026년에 바꿨다', 'password: string;', '비밀번호는 어떻게 바꾸나요?', '여권 M 사이즈',
   '이 함수는 왜 undefined를 반환하나요? const a = items[0];', 'e7b1c2d3-1234-4567-8901-abcdefabcdef',
 ];
 for (const text of miss) test(`지나침: ${text}`, () => assert.deepEqual(types(text), []));
@@ -48,6 +52,19 @@ test('같은 값은 같은 표시, 번호는 이어 감', () => {
   assert.deepEqual(tag('김민수 씨와 박영희 씨, 김민수 씨'), ['[이름1]', '[이름2]', '[이름1]']);
   assert.deepEqual(tag('박영희 씨와 최서연 씨'), ['[이름2]', '[이름3]']);
   assert.deepEqual(detect('[이름1]과 [이름2]는 [전화번호1]로 연락'), []);
+});
+test('보이지 않는 글자가 끼어도 찾고, 원래 위치를 돌려줌', () => {
+  for (const [text, value] of [['번호 900101\u200b-1234567 끝', '900101\u200b-1234567'], ['\ufeff010\u200b-1234-\u20605678', '010\u200b-1234-\u20605678'], ['김\u00ad민수 씨', '김\u00ad민수']]) {
+    const [s] = detect(text); assert.equal(s?.value, value); assert.equal(text.slice(s.start, s.end), value);
+  }
+  const book = new Map(); assert.equal(tagFor(detect('김\u200b민수 씨')[0], book), tagFor(detect('김민수 씨')[0], book));
+  assert.deepEqual(detect('010\u200b-1234-5678', { allow: ['010-1234-5678'] }), []);
+});
+test('가린 글은 다시 찾지 않음', () => {
+  for (const text of ['비밀번호: hunter2!', '비번은 abcd1234', '여권번호: M12345678', '주소: 원주시 무실로 12', '계좌번호: 302-1234-5678-91', '성명: 김민수', '생년월일: 1952.04.18', 'password: hunter2']) {
+    const book = new Map(); let out = text; for (const s of detect(text).reverse()) out = out.slice(0, s.start) + tagFor(s, book) + out.slice(s.end);
+    assert.match(out, /\[.+1\]/, text); assert.deepEqual(detect(out), [], out);
+  }
 });
 test('긴 글도 빠르게', () => {
   const long = '오늘은 원주시 중앙로에서 회의를 했다. 이용자 의견을 모아 다음 계획을 세운다. 1234 5678 가나다라 '.repeat(2000);

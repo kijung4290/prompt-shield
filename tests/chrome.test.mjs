@@ -23,17 +23,22 @@ const css = 'body{margin:0;font:16px "Malgun Gothic"}main{max-width:680px;margin
 const browser = launch(path.join(root, 'p')); const guard = setTimeout(() => { console.log('실패: 90초 초과'); browser.kill(); process.exit(1); }, 90000);
 const failures = [];
 const { id } = await browser.cdp('Extensions.loadUnpacked', { path: path.join(here, '../extension') });
-const zip = (name, text) => { // 파일 하나짜리 ZIP(docx·hwpx 흉내)
-  const n = Buffer.from(name), data = zlib.deflateRawSync(text), size = Buffer.byteLength(text), crc = zlib.crc32(text);
-  const l = Buffer.alloc(30); l.writeUInt32LE(0x04034b50); l.writeUInt16LE(8, 8); l.writeUInt32LE(crc, 14); l.writeUInt32LE(data.length, 18); l.writeUInt32LE(size, 22); l.writeUInt16LE(n.length, 26);
-  const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50); c.writeUInt16LE(8, 10); c.writeUInt32LE(crc, 16); c.writeUInt32LE(data.length, 20); c.writeUInt32LE(size, 24); c.writeUInt16LE(n.length, 28);
-  const e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50); e.writeUInt16LE(1, 8); e.writeUInt16LE(1, 10); e.writeUInt32LE(46 + n.length, 12); e.writeUInt32LE(30 + n.length + data.length, 16);
-  return Buffer.concat([l, n, data, c, n, e]);
+const zip = (entries) => { // docx·hwpx 흉내
+  const locals = [], list = []; let at = 0;
+  for (const [name, text] of Object.entries(entries)) {
+    const n = Buffer.from(name), data = zlib.deflateRawSync(text), size = Buffer.byteLength(text), crc = zlib.crc32(text);
+    const l = Buffer.alloc(30); l.writeUInt32LE(0x04034b50); l.writeUInt16LE(8, 8); l.writeUInt32LE(crc, 14); l.writeUInt32LE(data.length, 18); l.writeUInt32LE(size, 22); l.writeUInt16LE(n.length, 26);
+    const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50); c.writeUInt16LE(8, 10); c.writeUInt32LE(crc, 16); c.writeUInt32LE(data.length, 20); c.writeUInt32LE(size, 24); c.writeUInt16LE(n.length, 28); c.writeUInt32LE(at, 42);
+    locals.push(l, n, data); list.push(c, n); at += 30 + n.length + data.length;
+  }
+  const count = Object.keys(entries).length, e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50); e.writeUInt16LE(count, 8); e.writeUInt16LE(count, 10); e.writeUInt32LE(Buffer.concat(list).length, 12); e.writeUInt32LE(at, 16);
+  return Buffer.concat([...locals, ...list, e]);
 };
 const file = (name, data) => { const p = path.join(root, name); fs.writeFileSync(p, data); return p; };
 const files = {
   clean: file('안내문.txt', '행사 안내입니다. 많은 참여 바랍니다.'), csv: file('명단.csv', '성명,연락처\n이철수,010-1111-2222\n'), euckr: file('옛명단.txt', Buffer.concat([Buffer.from([0xbc, 0xba, 0xb8, 0xed, 0x3a, 0x20]), Buffer.from('010-3333-4444')])),
-  docx: file('상담.docx', zip('word/document.xml', '<w:p><w:t>주민번호 520418-</w:t><w:t>1234567</w:t></w:p>')), hwpx: file('기록.hwpx', zip('Contents/section0.xml', '<hp:p><hp:t>이용자 김민수는 치매가 있다</hp:t></hp:p>')),
+  docx: file('상담.docx', zip({ 'word/document.xml': '<w:p><w:t>주민번호 520418-</w:t><w:t>1234567</w:t></w:p>' })), hwpx: file('기록.hwpx', zip({ 'Contents/section0.xml': '<hp:p><hp:t>이용자 김민수는 치매가 있다</hp:t></hp:p>' })),
+  plainDocx: file('안내.docx', zip({ '[Content_Types].xml': '<a/>', 'word/document.xml': '<w:p><w:t>행사 안내</w:t></w:p>' })), picture: file('스캔붙임.docx', zip({ 'word/document.xml': '<w:p><w:t>붙임</w:t></w:p>', 'word/media/image1.png': 'x' })), hwpxPicture: file('스캔붙임.hwpx', zip({ 'BinData/image1.jpg': 'x', 'Contents/section0.xml': '<hp:p><hp:t>붙임</hp:t></hp:p>' })), rtf: file('메모.rtf', "{\\rtf1 \\'b1\\'e8}"),
   pdf: file('보고서.pdf', '%PDF-1.7'), named: file('김민수_상담일지.pdf', '%PDF-1.7'),
 };
 
@@ -66,6 +71,7 @@ async function site(name) {
   const opened = () => until(isOpen, '확인 창'); const closed = () => until(async () => !(await isOpen()), '창 닫힘');
   const dialogText = () => inside('function(){return this.querySelector("dialog").innerText}'); const toastText = () => inside('function(){return this.querySelector(".toast")?.innerText ?? ""}');
   const press = async (label) => { assert.ok(await inside('function(l){const b=[...this.querySelectorAll("dialog button")].find(b=>b.textContent===l); b?.click(); return !!b}', label), label + ' 단추 없음'); await closed(); };
+  const mask = async () => { await inside('function(){this.querySelector(".toast")?.remove()}'); await press('가린 글로 바꾸기'); await until(async () => /바꿨습니다|직접 고쳐/.test(await toastText()), '가리기'); };
   const model = () => tab.run('modelText()'), sent = () => tab.run('sent'), focus = () => tab.run('document.querySelector("#editor [contenteditable], #editor textarea").focus()');
   const empty = async () => { await focus(); await tab.key('a', 2); await tab.run('document.execCommand("delete")'); await until(async () => !(await model()).trim(), '비우기'); };
   const write = async (text) => { await empty(); for (const [i, line] of text.split('\n').entries()) { if (i) await tab.key('Enter', 8); await tab.type(line); } await until(async () => (await model()).includes(text.split('\n').at(-1)), '입력'); };
@@ -83,9 +89,12 @@ async function site(name) {
     await press('돌아가서 고치기'); assert.deepEqual(await sent(), []); assert.match(await model(), /김민수 씨\(010-2345-6789\)/); noLeak('김민수', '010-2345-6789');
   });
   await test('버튼: 가린 글로 바꾸고 다시 전송', async () => {
-    await write('성명: 김민수\n연락처: 010-2345-6789\n김민수 씨의 보호자 박영희 씨'); await clickSend(); await opened(); await press('가린 글로 바꾸기');
-    await until(async () => /바꿨습니다|직접 고쳐/.test(await toastText()), '알림'); assert.equal(await model(), '성명: [이름1]\n연락처: [전화번호1]\n[이름1] 씨의 보호자 [이름2] 씨'); await shot('가림');
+    await write('성명: 김민수\n연락처: 010-2345-6789\n김민수 씨의 보호자 박영희 씨'); await clickSend(); await opened(); await mask(); assert.equal(await model(), '성명: [이름1]\n연락처: [전화번호1]\n[이름1] 씨의 보호자 [이름2] 씨'); await shot('가림');
     await clickSend(); await until(() => out.length === 1, '요청'); noLeak('김민수', '박영희', '2345'); assert.match(out[0], /\[이름1\].*\[전화번호1\]/s);
+  });
+  await test('가린 직후에 쓴 글은 바꾸지 않음', async () => {
+    await write('성명: 김민수'); await tab.key('Enter'); await opened(); await inside('function(){[...this.querySelectorAll("dialog button")].find((b) => b.textContent === "가린 글로 바꾸기").click()}');
+    await until(async () => /\[이름1\]/.test(await model()), '첫 바퀴'); await tab.type(' 담당 오지훈 씨'); await sleep(300); assert.match(await model(), /오지훈/); assert.doesNotMatch(await model(), /김민수/); await empty();
   });
   await test('그대로 보내기: 한 번에 전송, 표시한 값만 허용', async () => {
     await write('박영희 씨에게 보낼 문자'); await tab.key('Enter'); await opened(); await press('그대로 보내기'); await until(() => out.length === 1, '요청'); assert.match(out[0], /박영희/);
@@ -106,17 +115,42 @@ async function site(name) {
       r.push(navigator.sendBeacon('/beacon', t) ? 'ok' : 'x'); r.push(await new Promise((d) => { const x = new XMLHttpRequest(); x.open('POST', '/x'); x.onload = () => d('ok'); x.onerror = () => d('x'); x.send(t); })); r.push(await fetch('/ping', { method: 'POST', body: '{"a":1}' }).then((q) => q.json()).then(() => 'ok', () => 'x')); return r; })()`);
     assert.deepEqual(r, ['x', 'x', 'x', 'x', 'x', 'x', 'ok']); noLeak('강지훈'); assert.equal(out.length, 1); assert.match(await toastText(), /미리 보내려/); await empty();
   });
+  await test('바로 읽을 수 없는 형식(Blob·스트림·압축)으로 보내도 막음', async () => {
+    await write('강지훈 씨 문의'); const r = await tab.run(`(async () => { const r = [], t = modelText(), blob = () => new Blob([JSON.stringify({ t })], { type: 'application/json' });
+      navigator.sendBeacon('/beacon', blob()); navigator.sendBeacon('/beacon', new Blob(['{"ok":1}'], { type: 'application/json' }));
+      const xhr = (b) => new Promise((d) => { const x = new XMLHttpRequest(); x.open('POST', '/x'); x.onload = () => d('ok'); x.onerror = () => d('x'); x.send(b); }); r.push(await xhr(blob()), await xhr(new Blob(['{"ok":2}'], { type: 'application/json' })));
+      const ws = new WebSocket('ws://127.0.0.1:9/'); const tell = (m) => { try { ws.send(m); return 'x'; } catch { return 'ok'; } }; r.push(tell(t), tell('hi')); ws.close(); return r; })()`); // 연결 전 WebSocket은 막히면 조용하고, 통과하면 오류가 난다
+    assert.deepEqual(r, ['x', 'ok', 'x', 'ok']); await until(() => out.length === 2, '깨끗한 요청 두 개'); noLeak('강지훈'); await empty();
+    const ask = (body) => tab.run(`failed = false; fetch('/backend-api/f/conversation', { method: 'POST', duplex: 'half', body: ${body} }).catch(() => { failed = true }); 0`);
+    for (const body of ['new Blob(["이순자 어르신"]).stream()', 'new Uint8Array([31, 139, 8, 0, 255])']) { await ask(body); await opened(); assert.match(await dialogText(), /검사할 수 없는 요청[\s\S]*검사 못 함/); await press('닫기'); await until(() => tab.run('failed'), '막힘'); }
+    assert.equal(out.length, 2);
+  });
+  await test('비밀번호: 가린 뒤에는 전송됨', async () => {
+    await write('비밀번호: hunter2! 로 접속이 안 돼요'); await tab.key('Enter'); await opened(); await mask(); assert.equal(await model(), '비밀번호: [비밀키1] 로 접속이 안 돼요');
+    await tab.key('Enter'); await until(() => out.length === 1, '요청'); noLeak('hunter2');
+  });
+  await test('보이지 않는 글자가 낀 번호도 가림', async () => {
+    await write('번호는 010\u200b-2345-6789 입니다'); await tab.key('Enter'); await opened(); await mask(); assert.match(await model(), /^번호는 \[전화번호\d\] 입니다$/); await empty();
+  });
+  await test('전송 버튼이 없으면 상관없는 버튼을 누르지 않음', async () => {
+    await tab.run(`window.wrong = 0; document.getElementById('send').hidden = true; for (const where of ['beforeend', 'afterbegin']) document.body.insertAdjacentHTML(where, '<nav style="height:900px"><button aria-label="전송 방법 대화 열기">저장 방법</button></nav>'); document.querySelectorAll('nav button').forEach((b) => { b.onclick = () => wrong++; })`);
+    await write('윤서연 씨 문의'); await tab.key('Enter'); await opened(); await press('그대로 보내기'); await until(async () => /한 번 더/.test(await toastText()), '안내'); assert.equal(await tab.run('wrong'), 0);
+    await tab.key('Enter'); await until(() => out.length === 1, '다시 전송'); await tab.run(`document.getElementById('send').hidden = false; document.querySelectorAll('nav').forEach((n) => n.remove())`);
+  });
   await test('긴 글 붙여넣기: 첨부로 바뀌지 않게 입력칸에 넣음', async () => {
     const long = Array.from({ length: 60 }, (_, i) => `${i}번 줄. 오늘 회의에서 나온 의견을 정리한 내용입니다.`).join('\n') + '\n담당 최서연 씨';
     await empty(); await tab.run(`window.pasted = 0; document.addEventListener('paste', () => pasted++, { capture: true, once: true })`);
     const took = await tab.run(`(() => { const d = new DataTransfer(); d.setData('text/plain', ${JSON.stringify(long)}); const s = performance.now(); document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); return performance.now() - s; })()`);
     await sleep(100); assert.equal(await tab.run('pasted'), 0); const got = await model(); assert.match(got, /최서연/); assert.equal(got.split('\n').filter((l) => /번 줄/.test(l)).length, 60); console.log(`    ${long.length}자 ${took.toFixed(0)}ms`);
-    await clickSend(); await opened(); await press('가린 글로 바꾸기'); await until(async () => /바꿨습니다/.test(await toastText()), '가림'); assert.doesNotMatch(await model(), /최서연/); noLeak('최서연'); await empty();
+    await clickSend(); await opened(); await mask(); assert.doesNotMatch(await model(), /최서연/); noLeak('최서연'); await empty();
   });
 
   await test('엑셀처럼 글자와 그림이 함께 복사된 표는 글자만 넣음', async () => {
     await empty(); await tab.run(`document.addEventListener('paste', (e) => { for (const f of e.clipboardData.files) uploads.push('paste:' + f.name) }); (() => { const d = new DataTransfer(); d.setData('text/plain', '성명\\t연락처\\n이철수\\t010-1111-2222'); d.items.add(new File(['x'], '표.png', { type: 'image/png' })); document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })) })()`);
     await until(async () => /이철수/.test(await model()), '글자 넣기'); assert.deepEqual(await tab.run('uploads'), []); await empty();
+    const paste = (text, name) => tab.run(`(() => { const d = new DataTransfer(); d.setData('text/plain', ${JSON.stringify(text)}); d.items.add(new File(['x'], ${JSON.stringify(name)}, { type: 'image/png' })); document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })) })()`);
+    await paste('합계\\t100', '표.png'); await until(async () => /합계/.test(await model()), '깨끗한 표'); assert.deepEqual(await tab.run('uploads'), []); await empty();
+    await paste('스캔.png', '스캔.png'); await opened(); assert.match(await dialogText(), /검사 못 함/); await press('확인했음, 올리기'); await until(async () => (await tab.run('uploads')).length, '확인한 파일'); assert.deepEqual(await tab.run('uploads'), ['paste:스캔.png']); await empty();
   });
 
   const { result: input } = await tab.call('Runtime.evaluate', { expression: 'document.getElementById("file")' });
@@ -126,6 +160,8 @@ async function site(name) {
     for (const [f, re] of [[files.csv, /이철수[\s\S]*010-1111-2222/], [files.euckr, /010-3333-4444/], [files.docx, /520418-1234567/], [files.hwpx, /김민수[\s\S]*치매/], [files.named, /김민수/]]) { await choose(f); await opened(); assert.match(await dialogText(), re); if (f === files.docx) { assert.doesNotMatch(await dialogText(), /그대로 올리기/); await shot('파일'); } await press('올리지 않기'); }
     assert.deepEqual(await uploads(), ['안내문.txt']); assert.equal(out.length, 1);
     await choose(files.pdf); await opened(); assert.match(await dialogText(), /검사 못 함/); await press('확인했음, 올리기'); await until(async () => (await uploads()).length === 2, 'PDF 올림');
+    for (const f of [files.picture, files.hwpxPicture, files.rtf]) { await choose(f); await opened(); assert.match(await dialogText(), f === files.rtf ? /검사 못 함/ : /문서 안에 붙은 그림/); await press('올리지 않기'); }
+    await choose(files.plainDocx); await until(async () => (await uploads()).length === 3, '그림 없는 문서'); assert.equal((await uploads())[2], '안내.docx');
   });
   await test('끌어다 놓기·문서에 없는 파일 칸도 멈춤', async () => {
     const drop = (n, t) => tab.run(`(() => { const d = new DataTransfer(); d.items.add(new File([${JSON.stringify(t)}], ${JSON.stringify(n)}, { type: 'text/plain' })); document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })) })()`);

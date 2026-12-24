@@ -25,6 +25,18 @@
     .replace(/[\u2010-\u2015\u2212\uFE63]/g, '-')
     .replace(/[\u00A0\u2000-\u200A\u3000]/g, ' ');
 
+  // 웹이나 PDF에서 복사할 때 끼어드는, 눈에 보이지 않는 글자
+  const HIDDEN = /[\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/, ALL_HIDDEN = new RegExp(HIDDEN, 'g');
+  const clean = (text) => plain(text.replace(ALL_HIDDEN, ''));
+  /** 보이지 않는 글자를 뺀 글과, 그 글의 위치를 원래 위치로 되돌리는 함수 */
+  function visible(source) {
+    if (!HIDDEN.test(source)) return { text: plain(source), at: (i) => i };
+    let text = ''; const map = [];
+    for (let i = 0; i < source.length; i++) if (!HIDDEN.test(source[i])) { map.push(i); text += source[i]; }
+    return { text: plain(text), at: (i) => map[i] };
+  }
+  const MASKED = new RegExp(`^\\[(?:${Object.values(TYPES).map((t) => t.tag).join('|')})\\d+\\]`); // 이미 가린 표시
+
   const digits = (s) => s.replace(/\D/g, '');
   function luhn(number) {
     let sum = 0;
@@ -40,13 +52,17 @@
   // [종류, 정규식(찾은 값은 v 묶음, 없으면 전체), 추가 확인]
   const RULES = [
     ['rrn', new RegExp(String.raw`(?<![\d-])${DATE6}\s?-?\s?[1-8]\d{6}(?![\d-])`, 'g')],
-    ['card', /(?<![\d-])[3-69]\d{3}[- ]\d{4}[- ]\d{4}[- ]\d{4}(?![\d-])/g],
+    // 띄어 쓴 네 묶음은 보통 숫자일 수도 있어 카드번호 검증을 거친다
+    ['card', /(?<![\d-])(?:2[2-7]|[3-69]\d)\d{2}[- ]\d{4}[- ]\d{4}[- ]\d{4}(?![\d-])/g, (v) => !v.includes(' ') || luhn(digits(v))],
     ['card', /(?<![\d-])3[47]\d{2}[- ]\d{6}[- ]\d{5}(?![\d-])/g, (v) => luhn(digits(v))],
-    ['card', /(?<!\d)[3-69]\d{15}(?!\d)/g, luhn],
-    ['id', /여권(?:번호)?\s*[::]?\s*(?<v>[MSRGD]\d{8}|[MSRGD]\d{3}[A-Z]\d{4})(?![A-Z0-9])/g],
+    ['card', /(?<!\d)(?:(?:2[2-7]|[3-69]\d)\d{14}|3[47]\d{13})(?!\d)/g, luhn],
+    ['id', /여권\s?(?:번호)?\s*(?:는|은)?\s*:?\s*(?<v>[MSRGD]\d{8}|[MSRGD]\d{3}[A-Z]\d{4})(?![A-Z0-9])/gi],
     ['id', /(?<![\d-])(?:1[1-9]|2[0-8]|서울|부산|대구|인천|광주|대전|울산|경기|강원|충북|충남|전북|전남|경북|경남|제주)-\d{2}-\d{6}-\d{2}(?![\d-])/g],
     ['secret', /(?<![\w-])(?:sk-[\w-]{16,}|AIza[\w-]{20,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[\w-]{10,}|Bearer\s+[\w.-]{20,})/g],
-    ['secret', /(?:비밀번호|비번|패스워드|password|passwd)\s*(?:는|은)?\s*[:=]\s*(?<v>[^\s,]{4,40})/gi],
+    ['secret', /(?:비밀번호|비번|패스워드)\s*(?:는|은)?\s*[:=]\s*(?<v>[!-+\--~]{4,40})/g],
+    // 콜론이 없거나 영어면 설명글·코드와 헷갈리므로 숫자가 섞인 값만 본다
+    ['secret', /(?:비밀번호|비번|패스워드)(?:는|은|가|이)?\s+(?!(?:sha|md5|aes|rsa|base64|pbkdf2|argon2|utf|http))(?<v>(?=[!-~]*\d)(?=[!-~]*[a-z])[!-+\--~]{4,40})/gi],
+    ['secret', /(?:password|passwd)["']?\s*[:=]\s*["']?(?<v>(?=[!-~]*\d)[^\s"',;]{4,40})/gi],
     ['email', /(?<![\w.%+-])[\w.%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,12}(?![A-Za-z0-9])/g],
     ['phone', /(?<![\d-])(?:\+?82[-. ]?\(?0?\)?1[016789]|01[016789])[-. ]{0,3}\d{3,4}[-. ]{0,3}\d{4}(?![\d-])/g],
     ['phone', /(?<![\d-])\(?0(?:2|[3-6][1-5]|70|50\d)\)?[-. ]{0,3}\d{3,4}[-. ]{0,3}\d{4}(?![\d-])/g],
@@ -125,14 +141,14 @@
    * @returns {{start: number, end: number, value: string, type: string}[]} 앞에서부터 겹치지 않게 정렬한 목록
    */
   function detect(source, { off = [], custom = [], allow = [], sensitiveAlone = false } = {}) {
-    const text = plain(source), found = [];
-    const allowed = new Set(allow.map((t) => plain(t).trim()));
+    const { text, at } = visible(source), found = [];
+    const allowed = new Set(allow.map((t) => clean(t).trim()));
     const add = (type, start, value) => {
-      if (value && !off.includes(type) && (type === 'custom' || !allowed.has(value))) found.push({ start, end: start + value.length, type });
+      if (value && !MASKED.test(value) && !off.includes(type) && (type === 'custom' || !allowed.has(value))) found.push({ start, end: start + value.length, type });
     };
 
     for (const word of custom) {
-      const t = plain(word).trim();
+      const t = clean(word).trim();
       if (t.length < 2) continue;
       for (let i = text.indexOf(t); i !== -1; i = text.indexOf(t, i + t.length)) add('custom', i, t);
     }
@@ -165,15 +181,18 @@
       }
       kept.push(...words);
     }
-    return kept.sort((a, b) => a.start - b.start).map((s) => ({ ...s, value: source.slice(s.start, s.end) }));
+    return kept.sort((a, b) => a.start - b.start).map(({ start, end, type }) => {
+      const from = at(start), to = at(end - 1) + 1;
+      return { start: from, end: to, type, value: source.slice(from, to) };
+    });
   }
 
   /** 같은 값은 같은 표시([이름1])로 바꾼다. book은 대화하는 동안 번호를 이어 가기 위한 표이다. 민감정보는 바꾸지 않는다. */
   function tagFor({ type, value }, book) {
-    const key = `${type}:${plain(value)}`;
+    const key = `${type}:${clean(value)}`;
     if (!book.has(key)) book.set(key, `[${TYPES[type].tag}${[...book.keys()].filter((k) => k.startsWith(type + ':')).length + 1}]`);
     return book.get(key);
   }
 
-  globalThis.PromptShieldDetector = { TYPES, detect, tagFor };
+  globalThis.PromptShieldDetector = { TYPES, detect, tagFor, clean };
 })();

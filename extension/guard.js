@@ -1,7 +1,7 @@
 // 전송 막이 본체(격리된 세계). 전송 버튼·엔터, 붙여넣기, 파일, 나가는 요청을 검사한다.
 // 입력한 글과 찾은 값은 이 탭의 메모리에만 두고 저장하지 않는다. 저장하는 것은 설정뿐이다.
 (() => {
-  const { TYPES, detect, tagFor } = globalThis.PromptShieldDetector;
+  const { TYPES, detect, tagFor, clean } = globalThis.PromptShieldDetector;
   const { readFile } = globalThis.PromptShieldFiles;
   const { ask, toast, isOpen } = globalThis.PromptShieldDialog;
 
@@ -18,7 +18,7 @@
 
   const approved = new Map(), recent = new Map(), tags = new Map(), cache = new Map();
   const alive = (map, value) => map.get(value) > Date.now();
-  const flat = (s) => s.replace(/\s+/g, ' ').trim();
+  const flat = (s) => clean(s).replace(/\s+/g, ' ').trim();
 
   /** 아직 허락받지 않은 개인정보 */
   function inspect(text) {
@@ -74,9 +74,11 @@
 
   /** 사람이 고쳐 쓴 것처럼 바꿔, 사이트의 편집기도 바뀐 글을 알게 한다. */
   async function maskEditor(editor) {
+    let wanted; // 누른 순간에 있던 값만 바꾼다. 그 뒤에 쓴 글은 건드리지 않는다.
     for (let round = 0; round < 3; round++) {
-      const found = inspect(textOf(editor)).filter((s) => s.type !== 'sensitive');
-      if (!found.length) return true;
+      const found = inspect(textOf(editor)).filter((s) => s.type !== 'sensitive' && (!wanted || wanted.has(flat(s.value))));
+      wanted ??= new Set(found.map((s) => flat(s.value)));
+      if (!found.length) break;
       found.forEach((s) => tagFor(s, tags)); // 앞에서부터 번호를 매긴다
       editor.focus();
       // 뒤에서부터 바꾸면 앞쪽 위치는 그대로다. 편집기가 화면을 새로 그릴 수 있어 매번 다시 읽는다.
@@ -92,11 +94,15 @@
 
   // ── 1. 전송 버튼·엔터 ──
   const stop = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
-  const labelOf = (b) => ['aria-label', 'title', 'data-testid', 'id', 'class'].map((n) => b.getAttribute(n) || '').join(' ') + ' ' + b.textContent.trim().slice(0, 20);
-  const isSend = (b) => { const label = labelOf(b); return SEND.test(label) && !NOT_SEND.test(label); };
-  const buttonsIn = (scope) => [...scope.querySelectorAll('button, [role="button"]')].filter((b) => !b.disabled && b.checkVisibility() && isSend(b));
+  const namesOf = (b) => ['aria-label', 'title', 'data-testid', 'id', 'class'].map((n) => b.getAttribute(n) || '').join(' ');
+  const isSend = (b) => { const label = namesOf(b) + ' ' + b.textContent.trim().slice(0, 20); return SEND.test(label) && !NOT_SEND.test(label); };
+  /** 대신 눌러 줄 전송 버튼. 입력칸을 감싼 상자 안에서만 찾는다(화면 전체에서 찾으면 상관없는 버튼을 누를 수 있다). */
   function sendButtonFor(editor) {
-    for (let scope = editor?.parentElement; scope; scope = scope.parentElement) { const [b] = buttonsIn(scope).slice(-1); if (b) return b; }
+    const limit = (editor?.getBoundingClientRect().height ?? 0) + 240;
+    for (let scope = editor?.parentElement; scope && scope.getBoundingClientRect().height < limit; scope = scope.parentElement) {
+      const hit = [...scope.querySelectorAll('button, [role="button"]')].findLast((b) => !b.disabled && b.checkVisibility() && /send|submit|보내기|전송|제출/i.test(namesOf(b)) && !NOT_SEND.test(namesOf(b)));
+      if (hit) return hit;
+    }
     return null;
   }
 
@@ -155,22 +161,22 @@
   const isFileInput = (e) => e instanceof HTMLInputElement && e.type === 'file';
   let passing = false;
   const pass = (target, event) => { passing = true; try { return target.dispatchEvent(event); } finally { passing = false; } };
-  const carry = (files) => { const data = new DataTransfer(); for (const f of files) data.items.add(f); return data; };
+  const carry = (files, text) => { const data = new DataTransfer(); if (text) data.setData('text/plain', text); for (const f of files) data.items.add(f); return data; };
 
   async function mayUpload(files) {
     toast('파일을 이 PC 안에서 검사하고 있습니다.');
     const found = [], items = [];
     for (const file of files) {
-      const text = await readFile(file), inName = inspect(file.name.normalize('NFC').replaceAll('_', ' ')), inText = inspect(text ?? '');
+      const { text, attached } = await readFile(file), inName = inspect(file.name.normalize('NFC').replaceAll('_', ' ')), inText = inspect(text ?? '');
       found.push(...inName, ...inText);
       items.push(...itemsOf(inName, `파일 이름 ${file.name}`), ...itemsOf(inText, file.name));
-      if (text === null) items.push({ kind: '검사 못 함', value: file.name });
+      if (text === null || attached) items.push({ kind: '검사 못 함', value: file.name, note: attached && '문서 안에 붙은 그림·개체' });
     }
     if (!items.length) { toast('개인정보를 찾지 못했습니다. 파일을 올립니다.'); return true; }
     const mayPass = !found.length || (settings.allowSend && !hard(found)), unread = items.some((i) => i.kind === '검사 못 함');
     const answer = await ask({
-      title: found.length ? '파일에 개인정보가 있어 올리지 않았습니다' : '내용을 검사할 수 없는 파일입니다',
-      text: '파일은 고르는 순간 올라가므로 먼저 멈췄습니다.' + (unread ? ' PDF·사진·HWP 등은 내용을 읽지 못하니 직접 확인해 주세요.' : ''),
+      title: found.length ? '파일에 개인정보가 있어 올리지 않았습니다' : '검사하지 못한 내용이 있는 파일입니다',
+      text: '파일은 고르는 순간 올라가므로 먼저 멈췄습니다.' + (unread ? ' PDF·사진·HWP, 문서 안에 붙은 그림은 읽지 못하니 직접 확인해 주세요.' : ''),
       items, onIgnore: ignore,
       actions: [{ id: 'cancel', label: '올리지 않기', main: true }, ...(mayPass ? [{ id: 'send', label: found.length ? '그대로 올리기' : '확인했음, 올리기' }] : [])],
     });
@@ -198,21 +204,21 @@
   addEventListener('paste', async (event) => {
     if (passing) return;
     const data = event.clipboardData, files = [...data?.files ?? []], text = data?.getData('text/plain') ?? '', target = event.composedPath()[0];
-    if (files.length && !text) {
+    // 파일을 복사하면 글자가 없거나 파일 이름만 글자로 함께 온다
+    if (files.length && (!text.trim() || files.every((f) => text.includes(f.name)))) {
       stop(event);
-      if (await mayUpload(files)) pass(target, new ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: carry(files) }));
+      if (await mayUpload(files)) pass(target, new ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: carry(files, text) }));
       return;
     }
-    // 엑셀 표는 글자와 그림이 함께 복사되어 사이트가 그림으로 올릴 수 있다
     const found = text.length > LONG_PASTE || files.length ? inspect(text) : [];
-    if (!found.length) return;
-    // 첨부로 바뀌지 않도록 입력칸에 글자로 넣는다. 전송할 때 다시 검사한다.
+    if (!found.length && !files.length) return;
+    // 첨부로 바뀌거나 함께 복사된 그림(엑셀 표 등)이 올라가지 않도록 입력칸에 글자만 넣는다. 전송할 때 다시 검사한다.
     stop(event); remember(found);
     const editor = editorOf(target) ?? editors()[0];
-    if (!editor) { toast('붙여넣을 글에 개인정보가 있습니다. 입력칸을 누른 뒤 붙여 넣어 주세요.'); return; }
+    if (!editor) { toast('입력칸을 누른 뒤 붙여 넣어 주세요.'); return; }
     if (!editor.contains(document.activeElement)) editor.focus();
     document.execCommand('insertText', false, text);
-    toast('개인정보가 있어 첨부로 올리지 않고 입력칸에만 넣었습니다. 전송할 때 확인합니다.');
+    toast(found.length ? '개인정보가 있어 첨부로 올리지 않고 입력칸에만 넣었습니다. 전송할 때 확인합니다.' : '글자만 넣었습니다. 그림이 필요하면 그림만 따로 붙여 넣어 주세요.');
   }, true);
 
   // ── 3. 나가는 요청(network.js가 보내기 직전에 물어본다) ──
@@ -228,31 +234,34 @@
   const fields = (body) => (/^[\w.-]+=\S*$/.test(body) ? [...new URLSearchParams(body).values()] : [body]); // Gemini는 주소 형식으로 보낸다
   const unescape = (s) => { try { return decodeURIComponent(s.replaceAll('+', ' ')); } catch { return s; } };
 
+  const UNREAD = '\0unread'; // 읽지 못한 요청을 허용했다는 표시
   let lastNotice = 0;
   document.addEventListener('prompt-shield:out', (event) => {
     document.dispatchEvent(new CustomEvent('prompt-shield:ack'));
-    const { prompt, query, bodies } = JSON.parse(event.detail);
-    if (!query && !bodies.length) return;
+    const { prompt, query, bodies, unread } = JSON.parse(event.detail);
+    const unknown = prompt && unread && !alive(approved, UNREAD); // 질문인데 읽지 못하면 보내지 않는다
+    if (!query && !bodies.length && !unknown) return;
     // 지금 입력칸에 있거나 방금까지 있던 개인정보가 섞여 나가는지 본다.
     for (const e of editors()) remember(inspect(textOf(e)));
     const raw = [unescape(query), ...bodies].join('\n'), whole = flat(raw.replace(/\\+[nrt]/g, ' ')), decoded = /%[\dA-F]{2}/i.test(raw) ? flat(unescape(raw).replace(/\\+[nrt]/g, ' ')) : '';
-    const leaking = [...recent.keys()].filter((v) => alive(recent, v) && !alive(approved, v) && !settings.allow.includes(v) && (whole.includes(v) || decoded.includes(v)));
+    const leaking = [...recent.keys()].filter((v) => alive(recent, v) && !alive(approved, v) && !settings.allow.some((a) => flat(a) === v) && (whole.includes(v) || decoded.includes(v)));
     // 질문을 보내는 주소라면 본문도 직접 검사한다(입력칸을 알아보지 못했을 때의 마지막 확인).
     const found = prompt ? bodies.flatMap(fields).flatMap((b) => leaves(b, [])).flatMap(inspect) : [];
-    if (!leaking.length && !found.length) return;
+    if (!leaking.length && !found.length && !unknown) return;
     event.preventDefault();
     if (isOpen()) return;
-    if (found.length) askPrompt(found);
+    if (found.length || unknown) askPrompt(found, unknown);
     else if (Date.now() - lastNotice > 15_000) { lastNotice = Date.now(); toast('입력 중인 개인정보를 사이트가 미리 보내려 해서 막았습니다.'); }
   });
 
-  async function askPrompt(found) {
+  async function askPrompt(found, unknown) {
     const mayPass = settings.allowSend && !hard(found);
     const answer = await ask({
-      title: '개인정보가 든 요청을 막았습니다', text: '사이트가 보내려던 내용에 개인정보가 있어 나가기 직전에 막았습니다. 오류 표시가 보일 수 있습니다.',
-      items: itemsOf(found), onIgnore: ignore,
+      title: found.length ? '개인정보가 든 요청을 막았습니다' : '검사할 수 없는 요청을 막았습니다',
+      text: (found.length ? '사이트가 보내려던 내용에 개인정보가 있어' : '사이트가 질문을 읽을 수 없는 형식으로 보내려 해서') + ' 나가기 직전에 막았습니다. 오류 표시가 보일 수 있습니다.',
+      items: [...itemsOf(found), ...(unknown ? [{ kind: '검사 못 함', value: '질문 본문' }] : [])], onIgnore: ignore,
       actions: [{ id: 'cancel', label: '닫기', main: true }, ...(mayPass ? [{ id: 'send', label: '1분 동안 허용' }] : [])],
     });
-    if (answer === 'send') { approve(found); toast('1분 안에 다시 전송하세요.'); }
+    if (answer === 'send') { approve(found); if (unknown) approved.set(UNREAD, Date.now() + APPROVED_FOR); toast('1분 안에 다시 전송하세요.'); }
   }
 })();
