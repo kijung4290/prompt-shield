@@ -1,0 +1,12 @@
+:root { color-scheme: light dark; font: 14px/1.6 Pretendard, "Malgun Gothic", system-ui, sans-serif; color: light-dark(#1d2433, #eef1f7); background: light-dark(#fff, #1b1f28); }
+body { margin: 0; }
+main { width: 360px; margin: 0 auto; padding: 18px; box-sizing: border-box; }
+h1 { margin: 0 0 4px; font-size: 18px; }
+p { margin: 0 0 14px; }
+small { color: light-dark(#566076, #b3bccd); font-weight: 400; }
+fieldset { margin: 0 0 14px; padding: 10px 12px; border: 1px solid light-dark(#d9dee8, #3a4150); border-radius: 12px; }
+legend, .field { font-weight: 700; }
+fieldset label { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; }
+#types { display: grid; grid-template-columns: 1fr 1fr; }
+textarea { width: 100%; box-sizing: border-box; margin: 4px 0 12px; padding: 8px 10px; font: inherit; border: 1px solid light-dark(#cfd6e3, #475064); border-radius: 10px; background: transparent; color: inherit; resize: vertical; }
+output { display: block; min-height: 1.6em; color: light-dark(#17693a, #8fe0ae); font-weight: 700; }

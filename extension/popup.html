@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>프롬프트 쉴드 설정</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <h1>프롬프트 쉴드</h1>
+    <p>Claude·ChatGPT·Gemini에 보내기 전에 이 PC 안에서 검사합니다. 입력한 글은 저장하거나 전송하지 않습니다.</p>
+    <fieldset id="types"><legend>찾을 정보</legend></fieldset>
+    <fieldset>
+      <legend>막는 방식</legend>
+      <label><input type="checkbox" id="allowSend"> 확인 창에 '그대로 보내기' 보이기</label>
+      <small>주민번호·카드번호·신분증번호·비밀키에는 언제나 보이지 않습니다.</small>
+      <label><input type="checkbox" id="sensitiveAlone"> 치매·장애 같은 민감정보는 이름이 없어도 알리기</label>
+    </fieldset>
+    <label class="field" for="custom">꼭 막을 말 <small>한 줄에 하나 (기관명, 사업명, 별칭 등)</small></label>
+    <textarea id="custom" rows="3"></textarea>
+    <label class="field" for="allow">검사하지 않을 말 <small>한 줄에 하나 (기관 대표번호 등)</small></label>
+    <textarea id="allow" rows="3"></textarea>
+    <p><small>이 설정은 이 PC의 크롬에만 저장되고 계정으로 동기화되지 않습니다.</small></p>
+    <output id="saved" role="status"></output>
+  </main>
+  <script src="detector.js"></script>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

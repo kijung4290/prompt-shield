@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "프롬프트 쉴드",
+  "version": "0.1.0",
+  "description": "Claude·ChatGPT·Gemini에 개인정보가 든 글이나 파일을 보내기 전에 멈춥니다. 검사는 이 PC 안에서만 합니다.",
+  "minimum_chrome_version": "123",
+  "permissions": ["storage"],
+  "content_security_policy": { "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'" },
+  "content_scripts": [
+    {
+      "matches": ["https://claude.ai/*", "https://chatgpt.com/*", "https://chat.openai.com/*", "https://gemini.google.com/*"],
+      "js": ["network.js"], "run_at": "document_start", "world": "MAIN", "all_frames": true, "match_about_blank": true
+    },
+    {
+      "matches": ["https://claude.ai/*", "https://chatgpt.com/*", "https://chat.openai.com/*", "https://gemini.google.com/*"],
+      "js": ["detector.js", "files.js", "dialog.js", "guard.js"], "run_at": "document_start", "all_frames": true, "match_about_blank": true
+    }
+  ],
+  "action": { "default_popup": "popup.html", "default_title": "프롬프트 쉴드" },
+  "options_page": "popup.html",
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" }
+}
