@@ -237,18 +237,51 @@ async function site(name) {
   assert.deepEqual(tab.errors.filter((e) => !/Failed to fetch/.test(e)), [], name + ' 콘솔 오류');
 }
 
+/** 확장이 쓰는 저장 파일을 직접 뒤져, 원문이 남은 말을 돌려준다. */
+function onDisk(words) {
+  const base = path.join(root, 'p/Default'), data = [];
+  for (const dir of [path.join(base, 'Local Extension Settings', id), path.join(base, 'IndexedDB')]) if (fs.existsSync(dir)) for (const f of fs.readdirSync(dir, { recursive: true })) { const p = path.join(dir, f); if (!f.endsWith('LOCK') && fs.statSync(p).isFile()) data.push(fs.readFileSync(p)); }
+  assert.ok(data.length > 2, '저장 파일을 찾지 못함'); return words.filter((w) => data.some((d) => d.includes(Buffer.from(w)) || d.includes(Buffer.from(w, 'utf16le'))));
+}
+
 try {
   await makePapers();
   await Promise.all(Object.keys(SITES).filter((n) => !only || n === only).map((n) => site(n).catch((e) => { failures.push(`${n}: ${e.message}`); console.log('실패', n, e.stack); })));
   const popup = await browser.open(`chrome-extension://${id}/popup.html`); await until(() => popup.run('document.querySelectorAll("#types input").length === 12').catch(() => false), '설정 창');
-  assert.match(await popup.run('document.getElementById("allow").value'), /한보람|한슬기|한아름/); assert.deepEqual(popup.errors, []);
-  await popup.run(`document.getElementById('custom').value = '한빛사업\\n'; document.querySelector('#types [value=email]').click(); document.getElementById('custom').dispatchEvent(new Event('input', { bubbles: true }))`); await sleep(200);
-  const saved = await popup.run('chrome.storage.local.get()'); assert.deepEqual([saved.custom, saved.off], [['한빛사업'], ['email']]); assert.ok(!/김민수|최서연|010/.test(JSON.stringify(saved)), '찾은 값이 저장됨'); console.log('통과 설정 저장, 찾은 값은 저장하지 않음');
+  const click = (id) => popup.run(`document.getElementById('${id}').click()`), count = (n) => until(async () => (await popup.run('document.getElementById("count").textContent')) === String(n), '예외 ' + n + '개');
+  await count(3); assert.doesNotMatch(await popup.run('document.documentElement.outerHTML'), /한보람|한슬기|한아름/); assert.deepEqual(popup.errors, []);
+  await popup.run(`document.getElementById('word').value = '한보람'`); await click('drop'); await count(2); await popup.run(`document.getElementById('word').value = '033-745-1234'`); await click('add'); await count(3); console.log('통과 예외 값은 개수만 보이고, 같은 말을 적어 빼거나 더함');
+  await popup.run(`document.getElementById('custom').value = '한빛사업\\n'; document.querySelector('#types [value=email]').click(); document.getElementById('custom').dispatchEvent(new Event('input', { bubbles: true }))`); await until(async () => /저장/.test(await popup.run('document.getElementById("saved").textContent')), '저장'); await sleep(600);
+  const opened = () => popup.run("chrome.runtime.sendMessage({ type: 'open' })"), saved = await popup.run('chrome.storage.local.get()');
+  assert.deepEqual(Object.keys(saved).sort(), ['allowSend', 'off', 'sensitiveAlone', 'vault']); assert.deepEqual(saved.off, ['email']); assert.deepEqual((await opened()).custom, ['한빛사업']); assert.ok(!/한빛사업|김민수|최서연|한슬기|한아름|033|010/.test(JSON.stringify(saved)), '원문이 저장됨'); console.log('통과 저장소에 원문이 없음');
+  // 0.3.0에서 올라온 경우: 원문을 옮기고 지운다
+  await popup.run("chrome.storage.local.set({ allow: ['옛예외이름', '033-111-2222'], custom: ['옛민감어'] })"); await sleep(200); assert.deepEqual(onDisk(['옛예외이름', '옛민감어']), ['옛예외이름', '옛민감어'], '시험이 원문을 찾아낼 수 있어야 함'); let state = await opened(); assert.equal(state.allow.length, 5); assert.deepEqual(state.custom, ['한빛사업', '옛민감어']); assert.deepEqual(await popup.run("chrome.storage.local.get(['allow', 'custom'])"), {}); console.log('통과 예전 버전이 저장한 원문을 바꾸고 지움');
+  const again = await browser.open(SITES.chatgpt.url, (r) => (r.url === SITES.chatgpt.url ? { type: 'text/html', body: '<!doctype html><meta charset="utf-8"><textarea></textarea><button aria-label="Send" onclick="window.sent = (window.sent ?? 0) + 1">보내기</button>' } : { body: '{}' })); await sleep(700);
+  const tryText = (t) => again.run(`(() => { window.sent = 0; document.querySelector('textarea').value = ${JSON.stringify(t)}; document.querySelector('button').click(); return window.sent; })()`), shut = async () => { await again.key('Escape'); await sleep(150); };
+  assert.equal(await tryText('대표번호 033-111-2222'), 1); assert.equal(await tryText('한슬기 씨 문의'), 1); assert.equal(await tryText('한보람 씨 문의'), 0); await shut(); assert.equal(await tryText('옛민감어 관련'), 0); await shut(); console.log('통과 새 탭에서도 예외 값과 꼭 막을 말이 그대로 적용됨');
+  await click('clear'); await count(0); await sleep(300); assert.equal(await tryText('한슬기 씨 문의'), 0); await shut(); console.log('통과 모두 지우면 열려 있던 탭에도 바로 적용');
+  assert.equal(await popup.run("chrome.runtime.sendMessage({ type: 'allow', hash: '한보람' })"), null); assert.equal((await opened()).allow.length, 0); console.log('통과 원문을 지문 자리에 넣으려 하면 거절');
+  await popup.run("chrome.storage.local.set({ vault: { iv: 'AAAAAAAAAAAAAAAA', data: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' } })"); state = await opened(); assert.equal(state.lost, true); assert.deepEqual(state.custom, []); console.log('통과 열 수 없는 금고는 비우고 알림');
+  await popup.run("chrome.runtime.sendMessage({ type: 'custom', custom: ['디스크검사어'] })"); assert.equal((await opened()).lost, undefined);
+  const { targetInfos } = await browser.cdp('Target.getTargets'), worker = targetInfos.find((t) => t.type === 'service_worker' && t.url.includes(id)); assert.ok(worker);
+  const { sessionId } = await browser.cdp('Target.attachToTarget', { targetId: worker.targetId, flatten: true }); assert.equal((await browser.cdp('Runtime.evaluate', { expression: "fetch('https://example.com/').then(() => 'ok', () => 'x')", awaitPromise: true, returnByValue: true }, sessionId)).result.value, 'x'); console.log('통과 금고지기도 외부 접속 불가');
   assert.equal(await popup.run(`fetch('https://example.com/').then(() => 'ok', () => 'x')`), 'x'); console.log('통과 설정 창에서도 외부 접속 불가');
   const room = await browser.open(`chrome-extension://${id}/reader.html`); await sleep(500);
   assert.deepEqual(await room.run(`Promise.all([fetch('https://example.com/').then(() => 'ok', () => 'x'), new Promise((d) => { const i = new Image(); i.onload = () => d('ok'); i.onerror = () => d('x'); i.src = 'https://example.com/a.png'; }), new Promise((d) => { try { const w = new WebSocket('wss://example.com/'); w.onopen = () => d('ok'); w.onerror = () => d('x'); } catch { d('x'); } }), import('https://example.com/a.js').then(() => 'ok', () => 'x')])`), ['x', 'x', 'x', 'x']);
   assert.ok(room.errors.length === 0); console.log('통과 파일 읽는 방은 외부 접속 불가(fetch·그림·WebSocket·스크립트)');
   if (shots) { await popup.call('Emulation.setDeviceMetricsOverride', { width: 380, height: 900, deviceScaleFactor: 1, mobile: false }); await sleep(200); fs.writeFileSync(path.join(shots, '설정.png'), await popup.photo()); }
 } catch (e) { failures.push(e.message); console.log('실패', e.stack); }
-clearTimeout(guard); await browser.close(); fs.rm(root, { recursive: true, force: true }, () => {});
+await browser.close();
+// 크롬을 끈 뒤 디스크에 원문이 남았는지 직접 찾는다
+try {
+  assert.deepEqual(onDisk(['한보람', '한슬기', '한아름', '한빛사업', '디스크검사어', '033-745-1234', '옛예외이름', '033-111-2222', '옛민감어']), []); console.log('통과 크롬을 끈 뒤 디스크에도 원문 없음');
+} catch (e) { failures.push(e.message); console.log('실패', e.message); }
+// 금고지기가 답하지 않으면 보내지 않는다
+try {
+  const copy = path.join(root, 'silent'); fs.cpSync(path.join(here, '../extension'), copy, { recursive: true }); fs.writeFileSync(path.join(copy, 'background.js'), 'chrome.runtime.onMessage.addListener((m, s, reply) => { reply(null); });');
+  const second = launch(path.join(root, 'q')); await second.cdp('Extensions.loadUnpacked', { path: copy });
+  const tab = await second.open(SITES.chatgpt.url, (r) => (r.url === SITES.chatgpt.url ? { type: 'text/html', body: '<!doctype html><meta charset="utf-8"><textarea>평범한 질문</textarea><button aria-label="Send" onclick="window.sent = 1">보내기</button>' } : { body: '{}' })); await sleep(700);
+  await tab.run("document.querySelector('button').click()"); assert.equal(await tab.run('window.sent'), undefined); assert.equal(await tab.run("fetch('/backend-api/f/conversation', { method: 'POST', body: '{}' }).then(() => 'ok', () => 'x')"), 'x'); await second.close(); console.log('통과 등록한 말을 읽지 못하면 전송을 막음');
+} catch (e) { failures.push(e.message); console.log('실패', e.stack); }
+clearTimeout(guard); fs.rm(root, { recursive: true, force: true }, () => {});
 console.log(failures.length ? `\n${failures.length}개 실패` : '\n모두 통과'); process.exitCode = failures.length ? 1 : 0;

@@ -184,14 +184,13 @@
 
   /**
    * @param {string} source 검사할 글
-   * @param {{off?: string[], custom?: string[], allow?: string[], sensitiveAlone?: boolean}} [options]
+   * @param {{off?: string[], custom?: string[], allowed?: (value: string) => boolean, sensitiveAlone?: boolean}} [options]
    * @returns {{start: number, end: number, value: string, type: string}[]} 앞에서부터 겹치지 않게 정렬한 목록
    */
-  function detect(source, { off = [], custom = [], allow = [], sensitiveAlone = false } = {}) {
+  function detect(source, { off = [], custom = [], allowed = () => false, sensitiveAlone = false } = {}) {
     const { text, at } = visible(source), found = [];
-    const allowed = new Set(allow.map((t) => clean(t).trim()));
     const add = (type, start, value) => {
-      if (value && !MASKED.test(value) && !off.includes(type) && (type === 'custom' || !allowed.has(value))) found.push({ start, end: start + value.length, type });
+      if (value && !MASKED.test(value) && !off.includes(type) && (type === 'custom' || !allowed(value))) found.push({ start, end: start + value.length, type });
     };
 
     for (const word of custom) {
@@ -228,7 +227,7 @@
     if (kept.length || sensitiveAlone) {
       const words = [];
       for (const m of text.matchAll(SENSITIVE)) {
-        if (off.includes('sensitive') || allowed.has(m[0])) continue;
+        if (off.includes('sensitive') || allowed(m[0])) continue;
         const s = { start: m.index, end: m.index + m[0].length, type: 'sensitive' };
         if (!taken.subarray(s.start, s.end).includes(1)) words.push(s);
       }

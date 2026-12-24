@@ -1,8 +1,9 @@
 // 전송 막이 본체(격리된 세계). 전송 버튼·엔터, 붙여넣기, 파일, 나가는 요청을 검사한다.
-// 입력한 글과 찾은 값은 이 탭의 메모리에만 두고 저장하지 않는다. 저장하는 것은 설정뿐이다.
+// 입력한 글과 찾은 값은 이 탭의 메모리에만 두고 저장하지 않는다. 등록한 말은 background.js가 암호화해 둔다.
 (() => {
   const { TYPES, detect, tagFor, clean } = globalThis.PromptShieldDetector;
   const { readFile } = globalThis.PromptShieldFiles;
+  const { hasher } = globalThis.PromptShieldHash;
   const { ask, toast, isOpen } = globalThis.PromptShieldDialog;
 
   const EDITOR = 'textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]';
@@ -12,9 +13,28 @@
   const REMEMBER_FOR = 5_000;  // 보낸 직후 입력칸이 비워져도 기억하는 시간
 
   // 설정을 읽기 전에는 모두 검사하는 기본값으로 움직인다.
-  let settings = { off: [], custom: [], allow: [], sensitiveAlone: false, allowSend: true };
+  let settings = { off: [], sensitiveAlone: false, allowSend: true };
   chrome.storage.local.get(settings).then((s) => { settings = s; cache.clear(); });
-  chrome.storage.onChanged.addListener((changes) => { for (const k in changes) if (k in settings) settings[k] = changes[k].newValue ?? settings[k]; cache.clear(); });
+  chrome.storage.onChanged.addListener((changes) => {
+    for (const k in changes) if (k in settings) settings[k] = changes[k].newValue ?? settings[k];
+    cache.clear(); if (changes.vault) openVault().catch(() => {});
+  });
+
+  // 등록한 말. 받기 전에는 '꼭 막을 말'을 놓칠 수 있으므로 전송을 막는다.
+  let vault = null, hash;
+  async function openVault() {
+    const answer = await chrome.runtime.sendMessage({ type: 'open' });
+    if (!answer?.secret) throw new Error('등록한 말을 읽지 못함');
+    hash = hasher(answer.secret); vault = { custom: answer.custom, allow: new Set(answer.allow) }; cache.clear();
+    return answer;
+  }
+  const opening = (async () => {
+    for (const pause of [200, 800, 2000]) { try { return await openVault(); } catch { await new Promise((r) => setTimeout(r, pause)); } }
+    return openVault();
+  })();
+  opening.then(({ lost }) => { if (lost) toast('저장해 둔 ‘꼭 막을 말’을 읽을 수 없어 비웠습니다. 설정에서 다시 등록해 주세요.'); }, () => {});
+  const allowed = (value) => vault.allow.size > 0 && vault.allow.has(hash(value));
+  const NOT_READY = '설정을 아직 읽지 못해 전송을 막았습니다. 잠시 뒤 다시 하거나 페이지를 새로고침해 주세요.';
 
   const approved = new Map(), recent = new Map(), tags = new Map(), cache = new Map();
   const alive = (map, value) => map.get(value) > Date.now();
@@ -24,7 +44,7 @@
   function inspect(text) {
     if (!text.trim()) return [];
     let found = cache.get(text);
-    if (!found) { found = detect(text, settings); if (cache.size > 20) cache.clear(); cache.set(text, found); }
+    if (!found) { found = detect(text, { ...settings, ...(vault && { custom: vault.custom, allowed }) }); if (cache.size > 20) cache.clear(); cache.set(text, found); }
     const open = found.filter((s) => !alive(approved, flat(s.value)));
     // 남은 것이 민감정보뿐이면 이미 허락한 사람에 대한 것이다
     return !settings.sensitiveAlone && open.every((s) => s.type === 'sensitive') ? [] : open;
@@ -33,8 +53,8 @@
   const approve = (found) => { for (const s of found) approved.set(flat(s.value), Date.now() + APPROVED_FOR); };
   const hard = (found) => found.some((s) => TYPES[s.type].hard);
   function ignore({ value }) {
-    settings.allow = [...new Set([...settings.allow, value])]; cache.clear();
-    try { chrome.storage.local.set({ allow: settings.allow }); } catch { /* 확장이 막 갱신된 탭: 이 탭에서만 적용 */ }
+    const mark = hash(clean(value).trim()); vault.allow.add(mark); recent.delete(flat(value)); cache.clear();
+    try { chrome.runtime.sendMessage({ type: 'allow', hash: mark }).catch(() => {}); } catch { /* 확장이 막 갱신된 탭: 이 탭에서만 적용 */ }
   }
   function itemsOf(found, note) {
     const seen = new Map();
@@ -108,6 +128,7 @@
   }
 
   function holdSend(event, list, button) {
+    if (!vault) { if (list.some((e) => textOf(e).trim())) { stop(event); toast(NOT_READY); } return; }
     const blocked = list.map((editor) => [editor, inspect(textOf(editor))]).filter(([, found]) => found.length);
     if (!blocked.length) return;
     stop(event);
@@ -173,6 +194,7 @@
   async function mayUpload(files) {
     const say = (more) => toast('파일을 이 PC 안에서 검사하고 있습니다.' + (more ? ` (${more})` : ''), true);
     say();
+    try { await opening; } catch { toast(NOT_READY); return false; }
     const found = [], items = [];
     for (const file of files) {
       const { text, notes } = await readFile(file, say), inName = inspect(file.name.normalize('NFC').replaceAll('_', ' ')), inText = merge(inspect(text));
@@ -248,12 +270,13 @@
   document.addEventListener('prompt-shield:out', (event) => {
     document.dispatchEvent(new CustomEvent('prompt-shield:ack'));
     const { prompt, query, bodies, unread } = JSON.parse(event.detail);
+    if (!vault) { if (prompt) { event.preventDefault(); toast(NOT_READY); } return; }
     const unknown = prompt && unread && !alive(approved, UNREAD); // 질문인데 읽지 못하면 보내지 않는다
     if (!query && !bodies.length && !unknown) return;
     // 지금 입력칸에 있거나 방금까지 있던 개인정보가 섞여 나가는지 본다.
     for (const e of editors()) remember(inspect(textOf(e)));
     const raw = [unescape(query), ...bodies].join('\n'), whole = flat(raw.replace(/\\+[nrt]/g, ' ')), decoded = /%[\dA-F]{2}/i.test(raw) ? flat(unescape(raw).replace(/\\+[nrt]/g, ' ')) : '';
-    const leaking = [...recent.keys()].filter((v) => alive(recent, v) && !alive(approved, v) && !settings.allow.some((a) => flat(a) === v) && (whole.includes(v) || decoded.includes(v)));
+    const leaking = [...recent.keys()].filter((v) => alive(recent, v) && !alive(approved, v) && (whole.includes(v) || decoded.includes(v)));
     // 질문을 보내는 주소라면 본문도 직접 검사한다(입력칸을 알아보지 못했을 때의 마지막 확인).
     const found = prompt ? bodies.flatMap(fields).flatMap((b) => leaves(b, [])).flatMap(inspect) : [];
     if (!leaking.length && !found.length && !unknown) return;

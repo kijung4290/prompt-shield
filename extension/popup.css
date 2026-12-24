@@ -10,3 +10,7 @@ fieldset label { display: flex; gap: 8px; align-items: baseline; padding: 3px 0;
 #types { display: grid; grid-template-columns: 1fr 1fr; }
 textarea { width: 100%; box-sizing: border-box; margin: 4px 0 12px; padding: 8px 10px; font: inherit; border: 1px solid light-dark(#cfd6e3, #475064); border-radius: 10px; background: transparent; color: inherit; resize: vertical; }
 output { display: block; min-height: 1.6em; color: light-dark(#17693a, #8fe0ae); font-weight: 700; }
+.row { display: flex; gap: 6px; margin: 4px 0 6px; }
+.row input { flex: 1; min-width: 0; padding: 7px 10px; font: inherit; border: 1px solid light-dark(#cfd6e3, #475064); border-radius: 10px; background: transparent; color: inherit; }
+button { padding: 6px 12px; font: inherit; border: 1px solid light-dark(#cfd6e3, #475064); border-radius: 10px; background: transparent; color: inherit; cursor: pointer; }
+output.bad { color: light-dark(#a32018, #ffc9c4); }

@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import '../extension/detector.js';
+import '../extension/hash.js';
 const { detect, tagFor } = globalThis.PromptShieldDetector;
 const types = (text, o) => detect(text, o).map((s) => `${s.type}:${s.value}`);
 let failed = 0;
@@ -68,7 +70,7 @@ test('민감정보는 사람을 알 수 있을 때만', () => {
 });
 test('민감어·예외·끄기', () => {
   assert.deepEqual(types('한빛희망센터에서 만남', { custom: ['한빛희망센터', ' '] }), ['custom:한빛희망센터']);
-  assert.deepEqual(types('대표번호 033-745-1234', { allow: ['033-745-1234'] }), []);
+  assert.deepEqual(types('대표번호 033-745-1234', { allowed: (v) => v === '033-745-1234' }), []);
   assert.deepEqual(types('김민수 씨 010-2345-6789', { off: ['name'] }), ['phone:010-2345-6789']);
 });
 test('같은 값은 같은 표시, 번호는 이어 감', () => {
@@ -82,7 +84,7 @@ test('보이지 않는 글자가 끼어도 찾고, 원래 위치를 돌려줌', 
     const [s] = detect(text); assert.equal(s?.value, value); assert.equal(text.slice(s.start, s.end), value);
   }
   const book = new Map(); assert.equal(tagFor(detect('김\u200b민수 씨')[0], book), tagFor(detect('김민수 씨')[0], book));
-  assert.deepEqual(detect('010\u200b-1234-5678', { allow: ['010-1234-5678'] }), []);
+  assert.deepEqual(detect('010\u200b-1234-5678', { allowed: (v) => v === '010-1234-5678' }), []);
 });
 test('가린 글은 다시 찾지 않음', () => {
   for (const text of ['비밀번호: hunter2!', '비번은 abcd1234', '여권번호: M12345678', '주소: 원주시 무실로 12', '계좌번호: 302-1234-5678-91', '성명: 김민수', '생년월일: 1952.04.18', 'password: hunter2']) {
@@ -96,15 +98,20 @@ test('긴 글도 빠르게', () => {
   console.log(`    ${long.length}자 ${ms.toFixed(0)}ms`); assert.ok(ms < 500);
   for (const evil of ['가'.repeat(50000), '1'.repeat(50000), '1-'.repeat(25000), 'a'.repeat(50000) + '@', '서울 '.repeat(15000), ' '.repeat(50000)]) { const s = performance.now(); detect(evil); assert.ok(performance.now() - s < 1500, evil.slice(0, 5) + ' ' + (performance.now() - s)); }
 });
+test('지문이 표준 HMAC-SHA-256과 같음', () => {
+  const { hasher } = globalThis.PromptShieldHash;
+  for (let i = 0; i < 40; i++) { const secret = crypto.randomBytes(32), text = '김민수 010-1234-5678 '.repeat(i).slice(0, i * 7); assert.equal(hasher(secret.toString('base64'))(text), crypto.createHmac('sha256', secret).update(text).digest('base64')); }
+  const h = hasher(crypto.randomBytes(32).toString('base64')), t = performance.now(); for (let i = 0; i < 40000; i++) h('010-1234-' + i); const ms = performance.now() - t; console.log(`    지문 4만 개 ${ms.toFixed(0)}ms`); assert.ok(ms < 1500);
+});
 test('외부로 보내는 기능이 없음', () => {
   const dir = path.join(import.meta.dirname, '../extension'), m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-  assert.deepEqual(m.permissions, ['storage']); assert.equal(m.host_permissions, undefined); assert.equal(m.background, undefined);
+  assert.deepEqual(m.permissions, ['storage']); assert.equal(m.host_permissions, undefined); assert.deepEqual(m.background, { service_worker: 'background.js', type: 'module' });
   // 외부 라이브러리(vendor)는 이 정책이 걸린 reader.html에서만 돌아, 확장 안의 파일 말고는 접속할 수 없다
   const policy = m.content_security_policy.extension_pages; assert.match(policy, /^default-src 'none';/); assert.match(policy, /connect-src 'self';/); assert.doesNotMatch(policy, /https?:|\*|unsafe-eval'(?<!wasm-unsafe-eval')|unsafe-inline|data:/);
   assert.ok(m.content_scripts.every((c) => c.js.every((f) => !f.startsWith('vendor/')))); assert.deepEqual(m.web_accessible_resources[0].resources, ['reader.html']);
   for (const f of fs.readdirSync(dir).filter((n) => /\.(?:js|html|css)$/.test(n))) {
     const code = fs.readFileSync(path.join(dir, f), 'utf8');
-    assert.doesNotMatch(code, /https?:\/\/|storage\.sync|sendMessage|importScripts|import\(|from '(?!\.\/vendor\/)/, f);
+    assert.doesNotMatch(code, /https?:\/\/|storage\.sync|sendNativeMessage|connectNative|importScripts|import\(|from '(?!\.\/vendor\/)/, f);
     // network.js는 페이지의 통신 함수를 감싸기만 하고 스스로 부르지 않는다
     assert.doesNotMatch(code, f === 'network.js' ? /[^.\w]fetch\(|new XMLHttpRequest|new WebSocket/ : /fetch|XMLHttpRequest|WebSocket|sendBeacon|EventSource|new Image/, f);
   }

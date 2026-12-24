@@ -19,12 +19,16 @@
     </fieldset>
     <label class="field" for="custom">꼭 막을 말 <small>한 줄에 하나 (기관명, 사업명, 별칭 등)</small></label>
     <textarea id="custom" rows="3"></textarea>
-    <label class="field" for="allow">검사하지 않을 말 <small>한 줄에 하나 (기관 대표번호 등)</small></label>
-    <textarea id="allow" rows="3"></textarea>
-    <p><small>이 설정은 이 PC의 크롬에만 저장되고 계정으로 동기화되지 않습니다.</small></p>
+    <form id="exception">
+      <label class="field" for="word">검사하지 않을 말 <small>기관 대표번호 등</small></label>
+      <div class="row"><input id="word" autocomplete="off"><button id="add">추가</button><button id="drop" type="button">빼기</button></div>
+      <p><small><span id="count">0</span>개 등록됨. 원문을 저장하지 않으므로 목록을 볼 수 없습니다. 빼려면 같은 말을 적고 ‘빼기’를 누르세요.</small> <button id="clear" type="button">모두 지우기</button></p>
+    </form>
+    <p><small>등록한 말은 암호화해 이 PC의 크롬에만 저장하고, 계정으로 동기화하지 않습니다.</small></p>
     <output id="saved" role="status"></output>
   </main>
   <script src="detector.js"></script>
+  <script src="hash.js"></script>
   <script type="module" src="popup.js"></script>
 </body>
 </html>
