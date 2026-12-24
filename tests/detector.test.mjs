@@ -37,6 +37,30 @@ const miss = [
   '이 함수는 왜 undefined를 반환하나요? const a = items[0];', 'e7b1c2d3-1234-4567-8901-abcdefabcdef',
 ];
 for (const text of miss) test(`지나침: ${text}`, () => assert.deepEqual(types(text), []));
+test('표의 머리글을 보고 그 아래 칸을 찾음', () => {
+  assert.deepEqual(types('연번\t성명\t연락처\t주소\t비고\n1\t봉하늬\t1023456789\t무실동 한빛아파트\t없음\n2\tNguyen Thi Lan\t010-1111-2222\t단구동 3통\t김장\n합계\t2명\t\t\t'), ['name:봉하늬', 'phone:1023456789', 'address:무실동 한빛아파트', 'name:Nguyen Thi Lan', 'phone:010-1111-2222', 'address:단구동 3통']);
+  assert.deepEqual(types('이용자명,생년월일\n"빈채아",520418\n탁리안,1960-3-2'), ['name:빈채아', 'birth:520418', 'name:탁리안', 'birth:1960-3-2']);
+  assert.deepEqual(types('| 이름 | 하는 일 |\n|---|---|\n| 상태 | 켜짐 |\n| 김민수 | 담당 |\n| 구분값 | 표시 |'), ['name:김민수']);
+  assert.deepEqual(types('성명\t합계\n합계\t10\n미정\t3\n본인\t1'), []);
+});
+test('표 가운데의 빈 줄, 따옴표 안에서 줄을 바꾼 칸을 지나도 이어서 찾음', () => {
+  assert.deepEqual(types('성명\t연락처\n\n봉하늬\t1012345678'), ['name:봉하늬', 'phone:1012345678']);
+  assert.deepEqual(types('성명,메모,연락처\n봉하늬,"첫 줄\n둘째 줄, 계속",010-1111-2222\n빈채아,없음,010-3333-4444'), ['name:봉하늬', 'phone:010-1111-2222', 'name:빈채아', 'phone:010-3333-4444']);
+  assert.deepEqual(types('성명,연락처\n봉하늬,010-1111-2222\n\n안녕하세요, 저는 담당입니다'), ['name:봉하늬', 'phone:010-1111-2222']);
+});
+test('2만 명 명단도 멈추지 않음', () => {
+  const pick = '가나다라마바사아자차하거너더러머버서어저처허고노도로모보소오조초호구누두루무부수우주추후'; const row = (i) => `${pick[i % 40]}${pick[(i >> 3) % 40]}${pick[(i >> 7) % 40]}\t010-${1000 + (i % 9000)}-${1000 + ((i * 7) % 9000)}`;
+  const t = performance.now(), n = detect('성명\t연락처\n' + Array.from({ length: 20000 }, (_, i) => row(i)).join('\n')).length, ms = performance.now() - t; console.log(`    ${n}건 ${ms.toFixed(0)}ms`); assert.ok(n > 38000); assert.ok(ms < 1500, ms + 'ms');
+});
+test('서식처럼 띄어 쓰거나 줄을 바꾼 이름, 드문 성, 외국 이름', () => {
+  for (const [text, name] of [['성 명\n김민수\n생년월일', '김민수'], ['성    명 : 봉하늬', '봉하늬'], ['성명: NGUYEN THI LAN', 'NGUYEN THI LAN'], ['성 명 : 김 민 수', '김 민 수'], ['보호자\n\n박영희\n(관계)', '박영희'], ['신청인\t이철수', '이철수']]) assert.ok(types(text).includes('name:' + name), text + JSON.stringify(types(text)));
+  for (const text of ['성 명\n생년월일\n주 소\n연락처', '성명: 자필 서명', '성 명 : 서명', '보호자\n연락처', '성명\t성별\t나이', '신청인\n서명 또는 인', '이름: 파일을 고르세요', '대상자명: (기재)']) assert.deepEqual(types(text), [], text);
+});
+test('성을 뺀 이름도 같은 사람으로', () => {
+  assert.deepEqual(types('김민수 씨가 왔다. 민수는 치료가 필요하고 민수 씨 어머니도 동의했다.'), ['name:김민수', 'name:민수', 'name:민수']);
+  assert.deepEqual(types('김지원 씨 관련. 지원이 필요하고 지원은 다음 달이다.'), ['name:김지원']);
+  const book = new Map(); assert.deepEqual(detect('김민수 씨, 민수는').map((s) => tagFor(s, book)), ['[이름1]', '[이름1]']);
+});
 test('민감정보는 사람을 알 수 있을 때만', () => {
   assert.deepEqual(types('김민수 씨는 치매가 있다'), ['name:김민수', 'sensitive:치매']);
   assert.deepEqual(types('치매 예방 수칙'), []);
@@ -75,9 +99,12 @@ test('긴 글도 빠르게', () => {
 test('외부로 보내는 기능이 없음', () => {
   const dir = path.join(import.meta.dirname, '../extension'), m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
   assert.deepEqual(m.permissions, ['storage']); assert.equal(m.host_permissions, undefined); assert.equal(m.background, undefined);
+  // 외부 라이브러리(vendor)는 이 정책이 걸린 reader.html에서만 돌아, 확장 안의 파일 말고는 접속할 수 없다
+  const policy = m.content_security_policy.extension_pages; assert.match(policy, /^default-src 'none';/); assert.match(policy, /connect-src 'self';/); assert.doesNotMatch(policy, /https?:|\*|unsafe-eval'(?<!wasm-unsafe-eval')|unsafe-inline|data:/);
+  assert.ok(m.content_scripts.every((c) => c.js.every((f) => !f.startsWith('vendor/')))); assert.deepEqual(m.web_accessible_resources[0].resources, ['reader.html']);
   for (const f of fs.readdirSync(dir).filter((n) => /\.(?:js|html|css)$/.test(n))) {
     const code = fs.readFileSync(path.join(dir, f), 'utf8');
-    assert.doesNotMatch(code, /https?:\/\/|storage\.sync|sendMessage|importScripts|import\(/, f);
+    assert.doesNotMatch(code, /https?:\/\/|storage\.sync|sendMessage|importScripts|import\(|from '(?!\.\/vendor\/)/, f);
     // network.js는 페이지의 통신 함수를 감싸기만 하고 스스로 부르지 않는다
     assert.doesNotMatch(code, f === 'network.js' ? /[^.\w]fetch\(|new XMLHttpRequest|new WebSocket/ : /fetch|XMLHttpRequest|WebSocket|sendBeacon|EventSource|new Image/, f);
   }

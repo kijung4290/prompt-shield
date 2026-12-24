@@ -22,6 +22,7 @@
     .toast { position: fixed; inset: auto 20px 20px auto; margin: 0; max-width: 360px; padding: 13px 16px; border-radius: 14px; box-shadow: 0 12px 32px #0004; font-size: 14px; line-height: 1.5; }
   `;
   const make = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+  const MANY = 100; // 창에 보일 항목 수
   let host, root, current = null, timer;
 
   function mount() {
@@ -44,11 +45,11 @@
     return new Promise((resolve) => {
       let left = items.length;
       const dialog = make('dialog'), finish = (id) => { dialog.close(); dialog.remove(); resolve(id); };
-      const list = make('ul', {}, ...items.map((item) => {
+      const list = make('ul', {}, ...items.slice(0, MANY).map((item) => {
         const row = make('li', {}, make('span', { className: 'kind', textContent: item.kind }), make('span', { className: 'value', textContent: item.value + (item.note ? ` · ${item.note}` : '') }));
         if (item.ignorable) row.append(make('button', { type: 'button', textContent: '개인정보 아님', title: '앞으로 이 값은 검사하지 않습니다', onclick: () => { onIgnore(item); row.remove(); if (!--left) finish('empty'); } }));
         return row;
-      }));
+      }), ...(items.length > MANY ? [make('li', { textContent: `이 밖에 ${items.length - MANY}개가 더 있습니다.` })] : []));
       const buttons = actions.map((a) => make('button', { type: 'button', className: a.main ? 'main' : '', textContent: a.label, onclick: () => finish(a.id) }));
       dialog.append(make('h2', { textContent: title, id: 'title' }), make('p', { textContent: text }), list, make('div', { className: 'actions' }, ...buttons));
       dialog.setAttribute('aria-labelledby', 'title');
@@ -57,10 +58,11 @@
     });
   }
 
-  function toast(message) {
+  /** stay: 다음 알림이 올 때까지 둔다 */
+  function toast(message, stay = false) {
     mount(); clearTimeout(timer); root.querySelector('.toast')?.remove();
     const box = make('div', { className: 'toast', textContent: message, popover: 'manual' }); box.setAttribute('role', 'status');
-    root.append(box); box.showPopover(); timer = setTimeout(() => box.remove(), 6000);
+    root.append(box); box.showPopover(); if (!stay) timer = setTimeout(() => box.remove(), 6000);
   }
 
   globalThis.PromptShieldDialog = { ask, toast, isOpen: () => !!current?.open };

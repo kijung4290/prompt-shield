@@ -79,7 +79,8 @@
       const found = inspect(textOf(editor)).filter((s) => s.type !== 'sensitive' && (!wanted || wanted.has(flat(s.value))));
       wanted ??= new Set(found.map((s) => flat(s.value)));
       if (!found.length) break;
-      found.forEach((s) => tagFor(s, tags)); // 앞에서부터 번호를 매긴다
+      // 앞에서부터 번호를 매긴다. 성까지 쓴 이름을 먼저 매겨 '민수'가 '김민수'와 같은 번호를 받게 한다.
+      [...found].sort((a, b) => (b.value.length > 2) - (a.value.length > 2)).forEach((s) => tagFor(s, tags));
       editor.focus();
       // 뒤에서부터 바꾸면 앞쪽 위치는 그대로다. 편집기가 화면을 새로 그릴 수 있어 매번 다시 읽는다.
       for (const s of found.reverse()) {
@@ -163,20 +164,28 @@
   const pass = (target, event) => { passing = true; try { return target.dispatchEvent(event); } finally { passing = false; } };
   const carry = (files, text) => { const data = new DataTransfer(); if (text) data.setData('text/plain', text); for (const f of files) data.items.add(f); return data; };
 
+  const UNSURE = '직접 확인';
+  /** 사진은 두 번 읽어 합치므로 같은 번호가 조금 다르게 나온다. 끝 여덟 자리가 같으면 하나만 보인다. */
+  function merge(found) {
+    const seen = new Set();
+    return found.filter(({ value }) => { const tail = value.replace(/\D/g, '').slice(-8); return tail.length < 8 || (!seen.has(tail) && seen.add(tail)); });
+  }
   async function mayUpload(files) {
-    toast('파일을 이 PC 안에서 검사하고 있습니다.');
+    const say = (more) => toast('파일을 이 PC 안에서 검사하고 있습니다.' + (more ? ` (${more})` : ''), true);
+    say();
     const found = [], items = [];
     for (const file of files) {
-      const { text, attached } = await readFile(file), inName = inspect(file.name.normalize('NFC').replaceAll('_', ' ')), inText = inspect(text ?? '');
+      const { text, notes } = await readFile(file, say), inName = inspect(file.name.normalize('NFC').replaceAll('_', ' ')), inText = merge(inspect(text));
       found.push(...inName, ...inText);
       items.push(...itemsOf(inName, `파일 이름 ${file.name}`), ...itemsOf(inText, file.name));
-      if (text === null || attached) items.push({ kind: '검사 못 함', value: file.name, note: attached && '문서 안에 붙은 그림·개체' });
+      if (notes.length) items.push({ kind: UNSURE, value: file.name, note: notes.join(', ') });
     }
     if (!items.length) { toast('개인정보를 찾지 못했습니다. 파일을 올립니다.'); return true; }
-    const mayPass = !found.length || (settings.allowSend && !hard(found)), unread = items.some((i) => i.kind === '검사 못 함');
+    const mayPass = !found.length || (settings.allowSend && !hard(found)), unsure = items.some((i) => i.kind === UNSURE);
+    toast('검사를 마쳤습니다.');
     const answer = await ask({
-      title: found.length ? '파일에 개인정보가 있어 올리지 않았습니다' : '검사하지 못한 내용이 있는 파일입니다',
-      text: '파일은 고르는 순간 올라가므로 먼저 멈췄습니다.' + (unread ? ' PDF·사진·HWP, 문서 안에 붙은 그림은 읽지 못하니 직접 확인해 주세요.' : ''),
+      title: found.length ? '파일에 개인정보가 있어 올리지 않았습니다' : '파일을 직접 확인해 주세요',
+      text: '파일은 고르는 순간 올라가므로 먼저 멈췄습니다.' + (found.length ? '' : ' 읽은 글자에서는 개인정보를 찾지 못했습니다.') + (unsure ? ' 다 읽지 못했을 수 있으니 ‘직접 확인’ 파일은 눈으로 봐 주세요.' : ''),
       items, onIgnore: ignore,
       actions: [{ id: 'cancel', label: '올리지 않기', main: true }, ...(mayPass ? [{ id: 'send', label: found.length ? '그대로 올리기' : '확인했음, 올리기' }] : [])],
     });

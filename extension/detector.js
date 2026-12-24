@@ -116,8 +116,11 @@
   }
 
   const JOSA = '(?:은|는|이|가|을|를|의|과|와|도|만|이가|이는|이랑|랑|하고|에게|한테|께서|께|에|로|으로|이며|이고|입니다|이다|까지|부터)?(?![가-힣])';
+  const AFTER_NAME = new RegExp(`^(?:${JOSA}$|씨|님)`), AFTER_GIVEN = /^(?:씨|님|이가|이는|이를|이의|이에게|이랑|이와|이도|은|는|가|를|에게|한테|와|랑|야)$/;
   const NAME_RULES = [
     /(?:성명|이름|대상자명?|이용자명?|내담자명?|신청인|신청자|수급자|보호자명?|의뢰인|예금주|수령인|담당자|상담자|작성자|추천인|세대주|배우자|대표자|고객명|회원명|환자명?|학생명)\s*[:=]\s*([가-힣]{2,4})(?![가-힣])/g,
+    // 서식의 '성 명' 뒤, 다음 칸이나 다음 줄에 적은 이름
+    /(?<![가-힣])(?:성\s{0,4}명|이용자명|대상자명|내담자명|환자명|신청인|보호자|예금주|대표자|세대주)[ \t]*[:\n\t][ \t\n]*([가-힣]{2,4})(?![가-힣])/g,
     /(?:이름은|성함은)\s*([가-힣]{2,4}?)(?=이고|이며|입니다|이에요|예요|이야|야|[^가-힣]|$)/g,
     new RegExp(String.raw`(?<![가-힣])([가-힣]{2,4}) ?(?:씨|님|어르신|할머니|할아버지)${JOSA}`, 'g'),
     /(?<![가-힣])([가-힣]{2,4})\s*[(/]\s*(?:남|여|남성|여성|만?\s*\d{1,3}\s*세|\d{2,4}년생)(?![가-힣])/g,
@@ -126,6 +129,50 @@
   const COMMON = '김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구민진지엄채원천방공현함변염';
   const MIDDLE = '길덕만을점판필가건경광규근금기길나다대도동두말명문미민병보복봉상서석선성세소수순승시아연영예옥용우원유윤은의인일재정종주준중지진찬창채천철춘태하한해현형혜호홍화효희';
   const LAST = '화후건경광구권규균근기나남년덕란랑래례린만모미민배범별복봄분빈산삼서석선섭성수숙순식심아연열영예옥완용우욱웅원윤율은이인임자재정주준중지진찬창철태하학한헌혁현형혜호환훈희';
+  // 성명 칸이 분명하면 성이 드물거나 외국 이름이어도 이름으로 본다
+  const CERTAIN = /(?<![가-힣])(?:성\s{0,4}명|이용자명|대상자명|내담자명|환자명|아동명|학생명)[ \t]*:[ \t]*([가-힣]{2,4}(?![가-힣])|[A-Z][A-Za-z'-]+(?: [A-Z][A-Za-z'.-]*){1,4}|[가-힣] {1,3}[가-힣] {1,3}[가-힣](?! {0,3}[가-힣]))/g;
+  const NOT_VALUE = /^(?:없음|미정|본인|동일|자필|필수|선택|기타|비고|합계|소계|총계|계|성별|나이|연령|생년월일|주소|연락처|전화|전화번호|관계|직업|서명|날짜|일자|기재|작성|입력|확인|해당|상동|위와|같음|익명|가명|비공개|무기명|구분|번호|순번|연번|소속|부서|직위|직급|담당|내용|이름|성명|참고|예시|홍보|안내)/;
+  const certainName = (word) => { const w = word.replace(/ /g, ''); return /^[A-Z]/.test(word) || !(NOT_VALUE.test(w) || NOT_NAMES.has(w) || NOUNS.has(w) || BAD_TAIL.test(w)); };
+
+  // ── 표: '성명', '연락처' 같은 머리글이 있으면 그 아래 칸을 본다(엑셀 붙여넣기·CSV·XLSX)
+  const HEADS = [
+    ['name', /^(?:성\s*명|(?:이용자|대상자|내담자|신청자|신청인|보호자|수급자|환자|아동|학생|회원|참여자|봉사자|후원자|예금주|세대주|수령인)\s*(?:성명|이름|명)?)$/],
+    ['familiar', /^이\s*름$/], // 설명표의 '이름' 열에는 이름 아닌 말도 많아, 이름처럼 생긴 것만 본다
+    ['phone', /^(?:(?:휴대|보호자|비상|자택)?\s*(?:전화|연락처|핸드폰|휴대폰)(?:\s*번호)?|H\.?P)$/i],
+    ['address', /^(?:(?:현|자택|상세|거주지|도로명)?\s*주\s*소|거주지|주소지)$/],
+    ['birth', /^(?:생\s*년\s*월\s*일|출생일|생일)$/],
+  ];
+  const split = (line, by) => { // 칸의 시작 위치와 내용. CSV의 따옴표 안 쉼표는 나누지 않는다
+    const out = []; let start = 0, quoted = false;
+    for (let i = 0; i <= line.length; i++) { if (line[i] === '"') quoted = !quoted; if (i === line.length || (line[i] === by && !(quoted && by === ','))) { const raw = line.slice(start, i), lead = raw.match(/^[\s"*]*/)[0].length; out.push([start + lead, raw.slice(lead).replace(/[\s"*]+$/, '')]); start = i + 1; } }
+    return out;
+  };
+  function readTables(text, add) {
+    let heads = null, by = '', at = 0, gap = false;
+    const lines = text.split('\n'), odd = (s) => (s.match(/"/g)?.length ?? 0) % 2 === 1;
+    for (let n = 0; n < lines.length; n++) {
+      let line = lines[n];
+      if (heads && by === ',' && odd(line)) for (let k = 0; k < 20 && n + 1 < lines.length && odd(line); k++) line += '\n' + lines[++n]; // 따옴표 안에서 줄을 바꾼 CSV 칸
+      const base = at; at += line.length + 1;
+      if (!line.trim()) { gap = true; continue; } // 표 가운데의 빈 줄
+      if (line.length > 5000) { heads = null; continue; }
+      const mark = ['\t', '|', ','].find((m) => line.includes(m));
+      if (!mark) { heads = null; continue; }
+      const cells = split(line, mark), found = cells.map(([, v]) => HEADS.find(([, re]) => re.test(v))?.[0]);
+      // 짧은 칸으로만 된 줄이고 머리글이 있으면 새 표의 시작이다
+      if (found.some(Boolean) && cells.every(([, v]) => v.length < 20)) { heads = found; by = mark; gap = false; continue; }
+      if (!heads || mark !== by || (gap && (cells.length !== heads.length || (by === ',' && cells.length < 3)))) { heads = null; continue; } // 빈 줄 뒤에는 칸 수까지 같아야 이어진 표로 본다
+      cells.forEach(([from, value], i) => {
+        const type = heads[i], start = base + from; if (!type || !value) return;
+        if (type === 'name') { const name = value.match(/^(?:[가-힣]{2,5}(?![가-힣])|[A-Z][A-Za-z'-]+(?: [A-Z][A-Za-z'.-]*){1,4})/)?.[0]; if (name && certainName(name)) add('name', start, name); }
+        if (type === 'familiar') { const name = value.match(/^[가-힣]{2,4}(?![가-힣])/)?.[0]; if (name && likelyName(name) && new RegExp(`^${BARE_RULE.source}`).test(name)) add('name', start, name); }
+        if (type === 'phone' && /^\d[\d -]{7,13}$/.test(value) && digits(value).length >= 9 && digits(value).length <= 11) add('phone', start, value); // 엑셀은 맨 앞 0을 지운다
+        if (type === 'address' && value.length >= 5 && /[가-힣].*(?:\d|시|군|구|읍|면|동|리)/.test(value)) add('address', start, value);
+        if (type === 'birth' && /^(?:(?:19|20)?\d{6}|\d{2,4}[.\-/년 ]+\d{1,2}[.\-/월 ]+\d{1,2}[.일]?)$/.test(value)) add('birth', start, value);
+      });
+    }
+  }
+
   // 직함·역할 앞에서는 세 글자 이름만 본다('신규 이용자'처럼 두 글자 꾸밈말이 많다)
   const ROLE_RULE = new RegExp(String.raw`(?<![가-힣])([${COMMON}](?:[가-힣](?![은는을를의에한할된될하인용별만과와나던운진])[가-힣]|[${MIDDLE}][${LAST}])) ?(?:아동|학생|보호자|대상자|이용자|내담자|환자|회원|대표|원장|관장|팀장|과장|부장|대리|주임|선생님?|사회복지사|주무관|간호사)${JOSA}`, 'g');
   const SUBJECT_RULE = new RegExp(String.raw`(?:대상자|이용자|내담자|신청인|보호자|의뢰인|고객|환자|어르신)인? ([${COMMON}](?:[가-힣](?![은는을를의에한할된될하인용별만과와나던운진])[가-힣]|[${MIDDLE}][${LAST}]))${JOSA}`, 'g');
@@ -158,28 +205,34 @@
         if (!ok || ok(value)) add(type, m.index + m[0].indexOf(value), value);
       }
     }
+    readTables(text, add);
     if (!off.includes('name')) {
-      const names = new Set();
+      const names = new Set(found.filter((s) => s.type === 'name').map((s) => text.slice(s.start, s.end)).filter((n) => /^[가-힣]{3,4}$/.test(n)));
+      for (const m of text.matchAll(CERTAIN)) if (certainName(m[1])) { add('name', m.index + m[0].length - m[1].length, m[1]); if (/^[가-힣]{3,4}$/.test(m[1])) names.add(m[1]); }
       for (const re of [...NAME_RULES, ROLE_RULE, SUBJECT_RULE, BARE_RULE]) {
         for (const m of text.matchAll(re)) if (likelyName(m[1])) names.add(m[1]);
       }
       // 한 번 이름으로 본 말은 글 안의 다른 자리에서도 찾는다
-      for (const name of names) {
-        for (const m of text.matchAll(new RegExp(String.raw`(?<![가-힣])${name}(?= ?(?:씨|님)|${JOSA})`, 'g'))) add('name', m.index, name);
+      // '김민수'가 나온 글의 '민수가', '민수 씨'도 같은 사람이다
+      const givens = new Set([...names].filter((n) => n.length === 3).map((n) => n.slice(1)).filter((g) => !NOUNS.has(g) && !NOT_NAMES.has(g)));
+      if (names.size) for (const { 0: run, index } of text.matchAll(/[가-힣]{2,}/g)) { // 명단이 길어도 글은 한 번만 훑는다
+        for (const length of [4, 3, 2]) { const word = run.slice(0, length); if (names.has(word) && word.length === length && AFTER_NAME.test(run.slice(length))) { add('name', index, word); break; } }
+        const given = run.slice(0, 2), rest = run.slice(2);
+        if (givens.has(given) && (rest ? AFTER_GIVEN.test(rest) : /^ (?:씨|님)(?![가-힣])/.test(text.slice(index + 2, index + 5)))) add('name', index, given);
       }
     }
 
     found.sort((a, b) => ORDER.indexOf(a.type) - ORDER.indexOf(b.type) || (b.end - b.start) - (a.end - a.start) || a.start - b.start);
-    const kept = [];
-    for (const s of found) if (!kept.some((k) => s.start < k.end && k.start < s.end)) kept.push(s);
+    const kept = [], taken = new Uint8Array(text.length);
+    for (const s of found) if (!taken.subarray(s.start, s.end).includes(1)) { taken.fill(1, s.start, s.end); kept.push(s); }
     if (kept.length || sensitiveAlone) {
       const words = [];
       for (const m of text.matchAll(SENSITIVE)) {
         if (off.includes('sensitive') || allowed.has(m[0])) continue;
         const s = { start: m.index, end: m.index + m[0].length, type: 'sensitive' };
-        if (!kept.some((k) => s.start < k.end && k.start < s.end)) words.push(s);
+        if (!taken.subarray(s.start, s.end).includes(1)) words.push(s);
       }
-      kept.push(...words);
+      for (const w of words) kept.push(w);
     }
     return kept.sort((a, b) => a.start - b.start).map(({ start, end, type }) => {
       const from = at(start), to = at(end - 1) + 1;
@@ -189,7 +242,9 @@
 
   /** 같은 값은 같은 표시([이름1])로 바꾼다. book은 대화하는 동안 번호를 이어 가기 위한 표이다. 민감정보는 바꾸지 않는다. */
   function tagFor({ type, value }, book) {
-    const key = `${type}:${clean(value)}`;
+    const word = clean(value);
+    if (type === 'name' && word.length === 2) { const full = [...book.keys()].find((k) => /^name:...$/.test(k) && k.endsWith(word)); if (full) return book.get(full); }
+    const key = `${type}:${word}`;
     if (!book.has(key)) book.set(key, `[${TYPES[type].tag}${[...book.keys()].filter((k) => k.startsWith(type + ':')).length + 1}]`);
     return book.get(key);
   }
