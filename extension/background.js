@@ -9,21 +9,39 @@ const { clean } = globalThis.PromptShieldDetector, { hasher, encode, decode } = 
 const empty = () => ({ secret: encode(crypto.getRandomValues(new Uint8Array(32))), allow: [], custom: [] });
 const wait = (request) => new Promise((ok, no) => { request.onsuccess = () => ok(request.result); request.onerror = () => no(request.error); });
 
-let key;
-const aesKey = () => (key ??= (async () => {
+// 열쇠 보관함
+let opened, key;
+const openBox = () => (opened ??= (async () => {
   const open = indexedDB.open('prompt-shield', 1); open.onupgradeneeded = () => open.result.createObjectStore('keys');
-  const db = await wait(open), fresh = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  const store = db.transaction('keys', 'readwrite').objectStore('keys'), saved = await wait(store.get('vault'));
-  if (saved) return saved;
-  await wait(store.put(fresh, 'vault')); return fresh;
+  const db = await wait(open); db.onclose = () => { opened = null; }; return db;
+})().catch((e) => { opened = null; throw e; }));
+const fromBox = async (name) => wait((await openBox()).transaction('keys').objectStore('keys').get(name));
+/** 디스크에 다 쓸 때까지 기다린다. */
+async function toBox(change) {
+  const tx = (await openBox()).transaction('keys', 'readwrite', { durability: 'strict' }); change(tx.objectStore('keys'));
+  await new Promise((ok, no) => { tx.oncomplete = ok; tx.onabort = tx.onerror = () => no(tx.error); });
+}
+const aesKey = () => (key ??= (async () => {
+  const saved = await fromBox('vault'); if (saved) return saved;
+  const fresh = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  await toBox((box) => box.put(fresh, 'vault')); return fresh;
 })().catch((e) => { key = null; throw e; }));
 
-async function save(vault) {
+async function seal(vault) {
   const iv = crypto.getRandomValues(new Uint8Array(12)), data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(), new TextEncoder().encode(JSON.stringify(vault))));
-  await chrome.storage.local.set({ vault: { iv: encode(iv), data: btoa(data.reduce((s, b) => s + String.fromCharCode(b), '')) } });
+  return { iv: encode(iv), data: btoa(data.reduce((s, b) => s + String.fromCharCode(b), '')) };
+}
+const save = async (vault) => chrome.storage.local.set({ vault: await seal(vault) });
+
+/** 저장 파일을 새로 만든다. remove()만 하면 디스크 기록에 원문이 한동안 남지만 clear()는 파일을 지운다. */
+async function renew(copy) {
+  await chrome.storage.local.clear(); await chrome.storage.local.set({ ...copy.settings, vault: copy.vault });
+  await toBox((box) => box.delete('moving'));
 }
 
 async function load() {
+  // 옮기다가 크롬이 꺼졌으면 암호화해 둔 사본으로 마저 옮긴다
+  const moving = await fromBox('moving'); if (moving) await renew(moving);
   const stored = await chrome.storage.local.get(['vault', 'allow', 'custom']); let vault = null;
   if (stored.vault) {
     const aes = await aesKey();
@@ -35,11 +53,17 @@ async function load() {
   if (stored.allow || stored.custom) {
     const hash = hasher(vault.secret);
     vault.allow = [...new Set([...vault.allow, ...(stored.allow ?? []).map((t) => hash(clean(t).trim()))])]; vault.custom = [...new Set([...vault.custom, ...(stored.custom ?? [])])];
-    // remove()만 하면 디스크 기록에 원문이 한동안 남는다. clear()는 저장 파일을 새로 만들므로 모두 비우고 다시 쓴다.
-    const { off, sensitiveAlone, allowSend } = await chrome.storage.local.get({ off: [], sensitiveAlone: false, allowSend: true });
-    await aesKey(); await chrome.storage.local.clear(); await save(vault); await chrome.storage.local.set({ off, sensitiveAlone, allowSend });
+    const copy = { vault: await seal(vault), settings: await chrome.storage.local.get({ off: [], sensitiveAlone: false, allowSend: true }) };
+    await toBox((box) => box.put(copy, 'moving')); await renew(copy);
   }
   return vault;
+}
+
+/** 열쇠를 끝내 읽지 못할 때 사용자가 고르는 마지막 방법. 등록한 말은 사라진다. */
+async function reset() {
+  (await openBox().catch(() => null))?.close(); opened = key = null;
+  await wait(indexedDB.deleteDatabase('prompt-shield')); await chrome.storage.local.remove('vault');
+  return load();
 }
 
 const isHash = (h) => typeof h === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(h);
@@ -54,8 +78,9 @@ const ACTIONS = {
 
 let turn = Promise.resolve(); // 여러 탭이 한꺼번에 바꿔도 서로 덮어쓰지 않게 차례로 한다
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if (sender.id !== chrome.runtime.id || !Object.hasOwn(ACTIONS, message?.type)) return false;
+  if (sender.id !== chrome.runtime.id || !(message?.type === 'reset' || Object.hasOwn(ACTIONS, message?.type))) return false;
   turn = turn.then(async () => {
+    if (message.type === 'reset') { reply(await reset()); return; }
     const before = await load(), after = ACTIONS[message.type](before, message);
     if (after !== before) await save(after);
     reply(after);

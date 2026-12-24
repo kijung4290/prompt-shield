@@ -34,7 +34,8 @@
   })();
   opening.then(({ lost }) => { if (lost) toast('저장해 둔 ‘꼭 막을 말’을 읽을 수 없어 비웠습니다. 설정에서 다시 등록해 주세요.'); }, () => {});
   const allowed = (value) => vault.allow.size > 0 && vault.allow.has(hash(value));
-  const NOT_READY = '설정을 아직 읽지 못해 전송을 막았습니다. 잠시 뒤 다시 하거나 페이지를 새로고침해 주세요.';
+  /** 막았다고 알리고, 다음번에는 되도록 다시 읽어 본다. */
+  function notReady() { toast('등록한 말을 아직 읽지 못해 막았습니다. 잠시 뒤 다시 해 보세요. 계속되면 프롬프트 쉴드 설정을 열어 주세요.'); openVault().catch(() => {}); }
 
   const approved = new Map(), recent = new Map(), tags = new Map(), cache = new Map();
   const alive = (map, value) => map.get(value) > Date.now();
@@ -128,12 +129,31 @@
   }
 
   function holdSend(event, list, button) {
-    if (!vault) { if (list.some((e) => textOf(e).trim())) { stop(event); toast(NOT_READY); } return; }
+    if (!vault) { if (list.some((e) => textOf(e).trim())) { stop(event); sendWhenReady(list, button); } return; }
+    if (check(list, button)) stop(event);
+  }
+  /** 개인정보가 있으면 확인 창을 띄우고 true */
+  function check(list, button) {
     const blocked = list.map((editor) => [editor, inspect(textOf(editor))]).filter(([, found]) => found.length);
-    if (!blocked.length) return;
-    stop(event);
+    if (!blocked.length) return false;
     const found = blocked.flatMap(([, f]) => f); remember(found);
     askSend(found, blocked.map(([e]) => e), button);
+    return true;
+  }
+  function press(editor, button) {
+    const target = button?.isConnected ? button : sendButtonFor(editor);
+    if (target) target.click(); else { editor?.focus(); toast('전송을 한 번 더 눌러 주세요.'); }
+  }
+  let holding = false;
+  /** 페이지가 열리자마자 전송하면 등록한 말을 읽을 때까지 기다렸다가 검사하고 이어서 보낸다. */
+  async function sendWhenReady(list, button) {
+    if (holding) return; holding = true;
+    const before = list.map(textOf).join('\n');
+    await opening.catch(() => {}); if (!vault) await openVault().catch(() => {});
+    holding = false;
+    if (!vault) { notReady(); return; }
+    if (list.map(textOf).join('\n') !== before) { toast('기다리는 동안 글이 바뀌어 보내지 않았습니다. 다시 전송해 주세요.'); return; }
+    if (!check(list, button)) press(list[0], button);
   }
 
   async function askSend(found, list, button) {
@@ -151,10 +171,7 @@
       toast(results.every(Boolean) ? '가린 글로 바꿨습니다. 확인하고 다시 전송하세요.' : '다 바꾸지 못했습니다. 남은 개인정보를 직접 고쳐 주세요.');
     }
     if (answer === 'send') approve(found);
-    if (answer === 'send' || answer === 'empty') {
-      const target = button?.isConnected ? button : sendButtonFor(editor);
-      if (target) target.click(); else { editor?.focus(); toast('전송을 한 번 더 눌러 주세요.'); }
-    }
+    if (answer === 'send' || answer === 'empty') press(editor, button);
   }
 
   addEventListener('keydown', (event) => {
@@ -194,7 +211,8 @@
   async function mayUpload(files) {
     const say = (more) => toast('파일을 이 PC 안에서 검사하고 있습니다.' + (more ? ` (${more})` : ''), true);
     say();
-    try { await opening; } catch { toast(NOT_READY); return false; }
+    await opening.catch(() => {}); if (!vault) await openVault().catch(() => {});
+    if (!vault) { notReady(); return false; }
     const found = [], items = [];
     for (const file of files) {
       const { text, notes } = await readFile(file, say), inName = inspect(file.name.normalize('NFC').replaceAll('_', ' ')), inText = merge(inspect(text));
@@ -270,7 +288,7 @@
   document.addEventListener('prompt-shield:out', (event) => {
     document.dispatchEvent(new CustomEvent('prompt-shield:ack'));
     const { prompt, query, bodies, unread } = JSON.parse(event.detail);
-    if (!vault) { if (prompt) { event.preventDefault(); toast(NOT_READY); } return; }
+    if (!vault && prompt) { event.preventDefault(); notReady(); return; } // 다른 요청은 기본 규칙으로 아래에서 검사한다
     const unknown = prompt && unread && !alive(approved, UNREAD); // 질문인데 읽지 못하면 보내지 않는다
     if (!query && !bodies.length && !unknown) return;
     // 지금 입력칸에 있거나 방금까지 있던 개인정보가 섞여 나가는지 본다.

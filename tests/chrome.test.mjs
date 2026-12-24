@@ -4,10 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { launch, sleep, until } from './browser.mjs';
 
-const only = process.argv.find((a) => a.startsWith('--only='))?.slice(7), shots = process.argv.slice(2).find((a) => !a.startsWith('--')), here = import.meta.dirname, root = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-shield-'));
+// 전송·설정(1)과 파일 글자 인식(2)은 서로 상관없으므로 크롬 두 개로 함께 돌린다.
+const part = process.argv.find((a) => a.startsWith('--part='))?.slice(7);
+if (!part) {
+  const codes = await Promise.all(['1', '2'].map((n) => new Promise((done) => { spawn(process.execPath, [import.meta.filename, '--part=' + n, ...process.argv.slice(2)], { stdio: 'inherit' }).on('close', done); })));
+  console.log(codes.some(Boolean) ? '\n전체: 실패 있음' : '\n전체 통과'); process.exit(codes.some(Boolean) ? 1 : 0);
+}
+const reading = part === '2', only = process.argv.find((a) => a.startsWith('--only='))?.slice(7), shots = process.argv.slice(2).find((a) => !a.startsWith('--')), here = import.meta.dirname, root = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-shield-'));
 const editorsJs = fs.readFileSync(path.join(here, 'fixtures/editors.js'));
 const SITES = {
   chatgpt: { url: 'https://chatgpt.com/', editor: 'prosemirror', csp: "default-src 'none'; connect-src 'self' ws://127.0.0.1:9; script-src 'self'; style-src 'self'; frame-src 'none'", button: 'data-testid="send-button" aria-label="프롬프트 보내기"',
@@ -20,7 +27,7 @@ const SITES = {
 const page = (s) => `<!doctype html><meta charset="utf-8"><title>시험</title><link rel="stylesheet" href="/s.css"><body data-editor="${s.editor}"><main><h1>시험용 채팅 화면</h1><div id="editor"></div><button id="send" type="button" ${s.button}>▲</button><button id="stop" type="button" aria-label="중지">■</button><input id="file" type="file" multiple></main><script src="/page.js"></script><script src="/editors.js"></script>`;
 const css = 'body{margin:0;font:16px "Malgun Gothic"}main{max-width:680px;margin:300px auto}#editor{border:1px solid #bbb;border-radius:20px;padding:14px;min-height:60px}.ql-clipboard{position:absolute;left:-9999px}.ProseMirror{outline:0;min-height:60px;white-space:pre-wrap}';
 
-const browser = launch(path.join(root, 'p')); const guard = setTimeout(() => { console.log('실패: 90초 초과'); browser.kill(); process.exit(1); }, 90000);
+const browser = launch(path.join(root, 'p')); const guard = setTimeout(() => { console.log('실패: 2분 초과'); browser.kill(); process.exit(1); }, 120000);
 const failures = [];
 const { id } = await browser.cdp('Extensions.loadUnpacked', { path: path.join(here, '../extension') });
 const zip = (entries) => { // docx·hwpx 흉내
@@ -97,7 +104,8 @@ async function site(name) {
     return { body: '{}' };
   });
   await until(() => tab.run('!!window.modelText && document.readyState === "complete"').catch(() => false), name + ' 화면');
-  const test = async (title, fn) => {
+  const test = async (title, fn, isReading = false) => {
+    if (isReading !== reading) return;
     out.length = 0; await tab.run('window.sent = []; window.failed = false; window.uploads = []');
     try { await fn(); console.log('통과', name, title); }
     catch (e) { failures.push(`${name} ${title}`); console.log('실패', name, title, '\n   ', String(e.message).split('\n').slice(0, 10).join('\n    '), '\n    나간 요청:', out, '\n    상태:', await tab.run(`JSON.stringify({ open: PromptShieldDialog.isOpen(), focus: document.activeElement.outerHTML.slice(0, 90), hasFocus: document.hasFocus(), text: document.querySelector('#editor').innerText.slice(0, 60) })`, '프롬프트 쉴드'), '위치:', e.stack.split('\n').filter((l) => l.includes('chrome.test')).map((l) => l.match(/:(\d+:\d+)/)?.[1]).join(' ')); if (await isOpen()) await tab.key('Escape'); }
@@ -213,14 +221,14 @@ async function site(name) {
     }
     assert.deepEqual(await uploads(), []); for (const f of ['깨끗PDF', '깨끗한글']) { const n = (await uploads()).length; await choose(files[f]); await until(async () => (await uploads()).length > n, f, 20000); }
     console.log('    ' + times.join(', ') + ` (모두 ${((Date.now() - began) / 1000).toFixed(0)}초)`); noLeak('김민수', '520418');
-  });
+  }, true);
   if (name === 'gemini') await test('읽지 못한 것을 깨끗하다고 넘기지 않음', async () => {
     const times = [];
     for (const [f, wants, hard] of [['엑셀2', ['탁리안', '010-5555-6666']], ['깨진그림', ['520418-1234567', '1개는 읽지 못함'], true], ['입력서식', ['봉하늬', '010-7777-1234']], ['팩스PDF', ['520418-1234567', '010-2345-6789'], true], ['한줄캡처', ['010-2345-6789']], ['긴캡처', ['520418-1234567'], true]]) {
       const t = Date.now(); await choose(files[f]); await until(isOpen, f, 45000); times.push(f + ' ' + ((Date.now() - t) / 1000).toFixed(1) + '초'); const text = await dialogText(); for (const w of wants) assert.ok(text.includes(w), `${f}: ${w} 없음\n${text}`); if (hard) assert.doesNotMatch(text, /그대로 올리기|확인했음/); await press('올리지 않기');
     }
     assert.deepEqual(await uploads(), []); console.log('    ' + times.join(', '));
-  });
+  }, true);
   await test('끌어다 놓기·문서에 없는 파일 칸도 멈춤', async () => {
     const drop = (n, t) => tab.run(`(() => { const d = new DataTransfer(); d.items.add(new File([${JSON.stringify(t)}], ${JSON.stringify(n)}, { type: 'text/plain' })); document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })) })()`);
     await drop('메모.txt', '박영호 씨 010-7777-8888'); await opened(); await press('올리지 않기'); assert.deepEqual(await uploads(), []);
@@ -245,8 +253,9 @@ function onDisk(words) {
 }
 
 try {
-  await makePapers();
-  await Promise.all(Object.keys(SITES).filter((n) => !only || n === only).map((n) => site(n).catch((e) => { failures.push(`${n}: ${e.message}`); console.log('실패', n, e.stack); })));
+  if (reading) await makePapers();
+  await Promise.all(Object.keys(SITES).filter((n) => (!only || n === only) && !(reading && n === 'chatgpt')).map((n) => site(n).catch((e) => { failures.push(`${n}: ${e.message}`); console.log('실패', n, e.stack); })));
+  if (reading) throw 'done';
   const popup = await browser.open(`chrome-extension://${id}/popup.html`); await until(() => popup.run('document.querySelectorAll("#types input").length === 12').catch(() => false), '설정 창');
   const click = (id) => popup.run(`document.getElementById('${id}').click()`), count = (n) => until(async () => (await popup.run('document.getElementById("count").textContent')) === String(n), '예외 ' + n + '개');
   await count(3); assert.doesNotMatch(await popup.run('document.documentElement.outerHTML'), /한보람|한슬기|한아름/); assert.deepEqual(popup.errors, []);
@@ -256,12 +265,15 @@ try {
   assert.deepEqual(Object.keys(saved).sort(), ['allowSend', 'off', 'sensitiveAlone', 'vault']); assert.deepEqual(saved.off, ['email']); assert.deepEqual((await opened()).custom, ['한빛사업']); assert.ok(!/한빛사업|김민수|최서연|한슬기|한아름|033|010/.test(JSON.stringify(saved)), '원문이 저장됨'); console.log('통과 저장소에 원문이 없음');
   // 0.3.0에서 올라온 경우: 원문을 옮기고 지운다
   await popup.run("chrome.storage.local.set({ allow: ['옛예외이름', '033-111-2222'], custom: ['옛민감어'] })"); await sleep(200); assert.deepEqual(onDisk(['옛예외이름', '옛민감어']), ['옛예외이름', '옛민감어'], '시험이 원문을 찾아낼 수 있어야 함'); let state = await opened(); assert.equal(state.allow.length, 5); assert.deepEqual(state.custom, ['한빛사업', '옛민감어']); assert.deepEqual(await popup.run("chrome.storage.local.get(['allow', 'custom'])"), {}); console.log('통과 예전 버전이 저장한 원문을 바꾸고 지움');
+  // 옮기던 중 저장소를 비운 직후 크롬이 꺼진 상황
+  await popup.run(`(async () => { const { vault } = await chrome.storage.local.get('vault'); const o = indexedDB.open('prompt-shield', 1); await new Promise((d) => { o.onsuccess = d; }); const tx = o.result.transaction('keys', 'readwrite'); tx.objectStore('keys').put({ vault, settings: { off: ['email'], sensitiveAlone: false, allowSend: true } }, 'moving'); await new Promise((d) => { tx.oncomplete = d; }); o.result.close(); await chrome.storage.local.clear(); })()`);
+  state = await opened(); assert.equal(state.allow.length, 5); assert.deepEqual(state.custom, ['한빛사업', '옛민감어']); assert.equal(state.lost, undefined); assert.deepEqual((await popup.run('chrome.storage.local.get()')).off, ['email']); console.log('통과 옮기다 꺼져도 등록한 말을 잃지 않음');
   const again = await browser.open(SITES.chatgpt.url, (r) => (r.url === SITES.chatgpt.url ? { type: 'text/html', body: '<!doctype html><meta charset="utf-8"><textarea></textarea><button aria-label="Send" onclick="window.sent = (window.sent ?? 0) + 1">보내기</button>' } : { body: '{}' })); await sleep(700);
   const tryText = (t) => again.run(`(() => { window.sent = 0; document.querySelector('textarea').value = ${JSON.stringify(t)}; document.querySelector('button').click(); return window.sent; })()`), shut = async () => { await again.key('Escape'); await sleep(150); };
   assert.equal(await tryText('대표번호 033-111-2222'), 1); assert.equal(await tryText('한슬기 씨 문의'), 1); assert.equal(await tryText('한보람 씨 문의'), 0); await shut(); assert.equal(await tryText('옛민감어 관련'), 0); await shut(); console.log('통과 새 탭에서도 예외 값과 꼭 막을 말이 그대로 적용됨');
   await click('clear'); await count(0); await sleep(300); assert.equal(await tryText('한슬기 씨 문의'), 0); await shut(); console.log('통과 모두 지우면 열려 있던 탭에도 바로 적용');
   assert.equal(await popup.run("chrome.runtime.sendMessage({ type: 'allow', hash: '한보람' })"), null); assert.equal((await opened()).allow.length, 0); console.log('통과 원문을 지문 자리에 넣으려 하면 거절');
-  await popup.run("chrome.storage.local.set({ vault: { iv: 'AAAAAAAAAAAAAAAA', data: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' } })"); state = await opened(); assert.equal(state.lost, true); assert.deepEqual(state.custom, []); console.log('통과 열 수 없는 금고는 비우고 알림');
+  await popup.run("chrome.storage.local.set({ vault: { iv: 'AAAAAAAAAAAAAAAA', data: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' } })"); state = await opened(); assert.equal(state.lost, true); assert.deepEqual(state.custom, []); console.log('통과 열 수 없는 금고는 비우고 알림'); await popup.run("chrome.runtime.sendMessage({ type: 'custom', custom: ['지울말'] })"); state = await popup.run("chrome.runtime.sendMessage({ type: 'reset' })"); assert.deepEqual([state.custom, state.allow, state.lost], [[], [], undefined]); assert.deepEqual((await opened()).secret, state.secret); console.log('통과 비우고 다시 시작');
   await popup.run("chrome.runtime.sendMessage({ type: 'custom', custom: ['디스크검사어'] })"); assert.equal((await opened()).lost, undefined);
   const { targetInfos } = await browser.cdp('Target.getTargets'), worker = targetInfos.find((t) => t.type === 'service_worker' && t.url.includes(id)); assert.ok(worker);
   const { sessionId } = await browser.cdp('Target.attachToTarget', { targetId: worker.targetId, flatten: true }); assert.equal((await browser.cdp('Runtime.evaluate', { expression: "fetch('https://example.com/').then(() => 'ok', () => 'x')", awaitPromise: true, returnByValue: true }, sessionId)).result.value, 'x'); console.log('통과 금고지기도 외부 접속 불가');
@@ -270,18 +282,28 @@ try {
   assert.deepEqual(await room.run(`Promise.all([fetch('https://example.com/').then(() => 'ok', () => 'x'), new Promise((d) => { const i = new Image(); i.onload = () => d('ok'); i.onerror = () => d('x'); i.src = 'https://example.com/a.png'; }), new Promise((d) => { try { const w = new WebSocket('wss://example.com/'); w.onopen = () => d('ok'); w.onerror = () => d('x'); } catch { d('x'); } }), import('https://example.com/a.js').then(() => 'ok', () => 'x')])`), ['x', 'x', 'x', 'x']);
   assert.ok(room.errors.length === 0); console.log('통과 파일 읽는 방은 외부 접속 불가(fetch·그림·WebSocket·스크립트)');
   if (shots) { await popup.call('Emulation.setDeviceMetricsOverride', { width: 380, height: 900, deviceScaleFactor: 1, mobile: false }); await sleep(200); fs.writeFileSync(path.join(shots, '설정.png'), await popup.photo()); }
-} catch (e) { failures.push(e.message); console.log('실패', e.stack); }
+} catch (e) { if (e !== 'done') { failures.push(e.message); console.log('실패', e.stack); } }
 await browser.close();
+if (!reading) {
 // 크롬을 끈 뒤 디스크에 원문이 남았는지 직접 찾는다
 try {
   assert.deepEqual(onDisk(['한보람', '한슬기', '한아름', '한빛사업', '디스크검사어', '033-745-1234', '옛예외이름', '033-111-2222', '옛민감어']), []); console.log('통과 크롬을 끈 뒤 디스크에도 원문 없음');
 } catch (e) { failures.push(e.message); console.log('실패', e.message); }
 // 금고지기가 답하지 않으면 보내지 않는다
 try {
-  const copy = path.join(root, 'silent'); fs.cpSync(path.join(here, '../extension'), copy, { recursive: true }); fs.writeFileSync(path.join(copy, 'background.js'), 'chrome.runtime.onMessage.addListener((m, s, reply) => { reply(null); });');
-  const second = launch(path.join(root, 'q')); await second.cdp('Extensions.loadUnpacked', { path: copy });
+  const copy = path.join(root, 'silent'); fs.cpSync(path.join(here, '../extension'), copy, { recursive: true }); fs.writeFileSync(path.join(copy, 'background.js'), 'let ready = false, slow = 0; chrome.runtime.onMessage.addListener((m, s, reply) => { if (m.type === "ready") ready = true; if (m.type === "slow") slow = 1500; setTimeout(() => reply(ready ? { secret: "A".repeat(43) + "=", allow: [], custom: ["막을말"] } : null), m.type === "open" ? slow : 0); return true; });');
+  const second = launch(path.join(root, 'q')); const { id: other } = await second.cdp('Extensions.loadUnpacked', { path: copy });
   const tab = await second.open(SITES.chatgpt.url, (r) => (r.url === SITES.chatgpt.url ? { type: 'text/html', body: '<!doctype html><meta charset="utf-8"><textarea>평범한 질문</textarea><button aria-label="Send" onclick="window.sent = 1">보내기</button>' } : { body: '{}' })); await sleep(700);
-  await tab.run("document.querySelector('button').click()"); assert.equal(await tab.run('window.sent'), undefined); assert.equal(await tab.run("fetch('/backend-api/f/conversation', { method: 'POST', body: '{}' }).then(() => 'ok', () => 'x')"), 'x'); await second.close(); console.log('통과 등록한 말을 읽지 못하면 전송을 막음');
+  await tab.run("document.querySelector('button').click()"); assert.equal(await tab.run('window.sent'), undefined); assert.equal(await tab.run("fetch('/backend-api/f/conversation', { method: 'POST', body: '{}' }).then(() => 'ok', () => 'x')"), 'x'); console.log('통과 등록한 말을 읽지 못하면 전송을 막음');
+  assert.equal(await tab.run("document.querySelector('textarea').value = '연락처 010-2345-6789'; fetch('/draft', { method: 'POST', body: '010-2345-6789' }).then(() => 'ok', () => 'x')"), 'x'); console.log('통과 그동안에도 입력 중 새는 요청은 기본 규칙으로 막음');
+  const panel = await second.open(`chrome-extension://${other}/popup.html`); await until(() => panel.run("!document.getElementById('reset').hidden").catch(() => false), '복구 단추'); assert.equal(await panel.run("document.getElementById('custom').disabled"), true); console.log('통과 목록을 읽지 못하면 덮어쓰지 못하게 잠그고 복구 단추를 보임');
+  await panel.run("chrome.runtime.sendMessage({ type: 'ready' })"); await tab.run("document.querySelector('textarea').value = '평범한 질문'"); await until(() => tab.run("document.querySelector('button').click(), window.sent === 1"), '다시 전송', 8000); await tab.run("window.sent = 0; document.querySelector('textarea').value = '막을말 관련'; document.querySelector('button').click()"); assert.equal(await tab.run('window.sent'), 0); 
+  // 금고가 늦게 열려도 한 번만 누르면 된다
+  await panel.run("chrome.runtime.sendMessage({ type: 'slow' })"); const page = (r) => (r.url === SITES.chatgpt.url ? { type: 'text/html', body: '<!doctype html><meta charset="utf-8"><textarea>평범한 질문</textarea><button aria-label="Send" onclick="window.sent = (window.sent ?? 0) + 1">보내기</button>' } : { body: '{}' });
+  const late = await second.open(SITES.chatgpt.url, page); await until(() => late.run("!!document.querySelector('button')").catch(() => false), '늦은 화면'); await late.run("document.querySelector('button').click()"); assert.equal(await late.run('window.sent'), undefined); await until(() => late.run('window.sent === 1'), '이어서 전송'); await sleep(300); assert.equal(await late.run('window.sent'), 1);
+  const edited = await second.open(SITES.chatgpt.url, page); await until(() => edited.run("!!document.querySelector('button')").catch(() => false), '늦은 화면 2'); await edited.run("document.querySelector('button').click(); document.querySelector('textarea').value = '고친 질문'"); await sleep(2200); assert.equal(await edited.run('window.sent'), undefined); console.log('통과 금고가 늦게 열리면 기다렸다가 이어서 보내고, 그사이 고친 글은 보내지 않음');
+  await second.close(); console.log('통과 새로고침 없이 다시 읽어 전송이 풀림');
 } catch (e) { failures.push(e.message); console.log('실패', e.stack); }
+}
 clearTimeout(guard); fs.rm(root, { recursive: true, force: true }, () => {});
-console.log(failures.length ? `\n${failures.length}개 실패` : '\n모두 통과'); process.exitCode = failures.length ? 1 : 0;
+console.log(failures.length ? `${part}부 ${failures.length}개 실패` : `${part}부 모두 통과`); process.exitCode = failures.length ? 1 : 0;

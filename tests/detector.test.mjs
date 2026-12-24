@@ -105,7 +105,7 @@ test('지문이 표준 HMAC-SHA-256과 같음', () => {
 });
 test('외부로 보내는 기능이 없음', () => {
   const dir = path.join(import.meta.dirname, '../extension'), m = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
-  assert.deepEqual(m.permissions, ['storage']); assert.equal(m.host_permissions, undefined); assert.deepEqual(m.background, { service_worker: 'background.js', type: 'module' });
+  assert.deepEqual(m.permissions, ['storage', 'unlimitedStorage']); assert.equal(m.host_permissions, undefined); assert.deepEqual(m.background, { service_worker: 'background.js', type: 'module' });
   // 외부 라이브러리(vendor)는 이 정책이 걸린 reader.html에서만 돌아, 확장 안의 파일 말고는 접속할 수 없다
   const policy = m.content_security_policy.extension_pages; assert.match(policy, /^default-src 'none';/); assert.match(policy, /connect-src 'self';/); assert.doesNotMatch(policy, /https?:|\*|unsafe-eval'(?<!wasm-unsafe-eval')|unsafe-inline|data:/);
   assert.ok(m.content_scripts.every((c) => c.js.every((f) => !f.startsWith('vendor/')))); assert.deepEqual(m.web_accessible_resources[0].resources, ['reader.html']);
